@@ -72,6 +72,31 @@ public class WindowsToastNotificationServiceTests
         Assert.Null(WindowsToastNotificationService.ParseActivation(arg));
     }
 
+    [Theory]
+    [InlineData("muteSender")]
+    [InlineData("muteDomain")]
+    public void ParseActivation_MuteButton_CarriesSenderWithoutOpeningMessage(string action)
+    {
+        var arg = new ToastArguments()
+            .Add("action", action)
+            .Add("sender", "alice@example.com")
+            .ToString();
+
+        var activation = WindowsToastNotificationService.ParseActivation(arg);
+
+        Assert.NotNull(activation);
+        Assert.Equal(action, activation.Action);
+        Assert.Equal("alice@example.com", activation.Sender);
+        Assert.Null(activation.MessageId);
+    }
+
+    [Fact]
+    public void ParseActivation_MuteButtonWithoutValidSender_IsIgnored()
+    {
+        var arg = new ToastArguments().Add("action", "muteDomain").Add("sender", "not an email").ToString();
+        Assert.Null(WindowsToastNotificationService.ParseActivation(arg));
+    }
+
     [Fact]
     public void DispatchActivation_BuffersUntilFirstSubscriber_ThenReplays()
     {

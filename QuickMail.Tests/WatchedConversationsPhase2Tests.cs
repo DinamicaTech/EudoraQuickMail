@@ -473,7 +473,8 @@ public class WatchedConversationsPhase2Tests
     }
 
     private static (MainViewModel Vm, StubWatchService Watch, RecordingNotificationService Toasts, AccountModel Account)
-        MakeNotifyVm(bool notifyNewMail = true, bool notifyWatched = true, bool notifyTray = true)
+        MakeNotifyVm(bool notifyNewMail = true, bool notifyWatched = true, bool notifyTray = true,
+            NewMailPopupPreferenceService? popupPreferences = null)
     {
         var watch  = new StubWatchService();
         var toasts = new RecordingNotificationService();
@@ -488,7 +489,8 @@ public class WatchedConversationsPhase2Tests
             new StubImapMailService(), new StubAccountService(), new StubCredentialService(),
             new StubLocalStoreService(), new StubOAuthService(), new StubSyncService(), config,
             new StubCommandRegistry(), new StubViewService(), new StubRuleService(),
-            new StubSmtpService(), notificationService: toasts, watchService: watch);
+            new StubSmtpService(), notificationService: toasts, watchService: watch,
+            newMailPopupPreferences: popupPreferences);
 
         var account = new AccountModel
         {
@@ -568,6 +570,21 @@ public class WatchedConversationsPhase2Tests
 
         Assert.Equal(0, trayCount);
         Assert.Equal("new", Assert.Single(toasts.Toasts).Kind);
+    }
+
+    [Fact]
+    public void SuppressedSender_DoesNotToast_ButStillUpdatesTray()
+    {
+        var preferences = new NewMailPopupPreferenceService(MakeTempProfile());
+        preferences.SuppressSender("someone@example.com");
+        var (vm, _, toasts, account) = MakeNotifyVm(popupPreferences: preferences);
+        var trayCount = 0;
+        vm.NewMailArrived += (_, count) => trayCount += count;
+
+        vm.MaybeNotifyNewMail(account, [Msg("suppressed", "Quiet mail")], receivedNow: true);
+
+        Assert.Empty(toasts.Toasts);
+        Assert.Equal(1, trayCount);
     }
 
     [Fact]

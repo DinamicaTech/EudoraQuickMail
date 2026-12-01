@@ -21,6 +21,8 @@ public partial class QuickSearchHelpWindow : Window
             new Row("S", "Subject", "S:quarterly report"),
             new Row("B", "Message body", "B:chocolate"),
             new Row("A#", "Number of attachments", "A#>=1"),
+            new Row("X", "Attachment filename extension", "X:PDF"),
+            new Row("SMB", "Attachment size in MB; ',' or '.' decimals", "SMB>0,1"),
             new Row("AN", "Attachment name or internal path", "AN:invoice?.pdf"),
             new Row("AC", "Extracted attachment content", "AC:contract"),
             new Row("D", "Message date; relative days accept ':'", "D:today"),

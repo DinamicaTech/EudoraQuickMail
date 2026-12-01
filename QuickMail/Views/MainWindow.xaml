@@ -223,6 +223,12 @@
             <Separator/>
             <MenuItem Header="Mark as _Read" Click="MessageContextMenu_MarkRead_Click"/>
             <MenuItem Header="Mark as _Unread" Click="MessageContextMenu_MarkUnread_Click"/>
+            <MenuItem Header="No pop-up from this sender" Tag="popup-sender"
+                      Click="MessageContextMenu_PopupSender_Click"/>
+            <MenuItem Header="No pop-up from this domain" Tag="popup-domain"
+                      Click="MessageContextMenu_PopupDomain_Click"/>
+            <MenuItem Header="Enable pop-up" Tag="popup-enable" Visibility="Collapsed"
+                      Click="MessageContextMenu_PopupEnable_Click"/>
             <MenuItem Header="Snoo_ze">
                 <MenuItem Header="For 1 _hour" Tag="hour" Click="MessageContextMenu_Snooze_Click"/>
                 <MenuItem Header="Until this _evening" Tag="evening" Click="MessageContextMenu_Snooze_Click"/>
@@ -763,6 +769,15 @@
                 <MenuItem Header="Account _Health…"
                           Click="MenuAccountHealth_Click"
                           AutomationProperties.Name="Account Health"/>
+                <MenuItem Header="Private web access" SubmenuOpened="PrivateWebAccess_SubmenuOpened">
+                    <MenuItem x:Name="ActivateRemoteClientMenuItem" Header="Activate remote client…"
+                              Click="ActivateRemoteClient_Click"/>
+                    <Separator/>
+                    <MenuItem x:Name="PrivateWebAccessEnabledMenuItem" Header="Enable private web access"
+                              IsCheckable="True" Click="PrivateWebAccessEnabled_Click"/>
+                    <MenuItem Header="Copy local web address" Click="PrivateWebAccessCopyAddress_Click"/>
+                    <MenuItem Header="Copy access code" Click="PrivateWebAccessCopyCode_Click"/>
+                </MenuItem>
                 <Separator/>
                 <MenuItem Header="Recalculate _Folder Counts"
                           Click="MenuRecalculateFolderCounts_Click"

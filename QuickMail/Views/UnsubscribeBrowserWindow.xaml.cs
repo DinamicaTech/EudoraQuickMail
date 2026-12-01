@@ -7,8 +7,8 @@ namespace QuickMail.Views;
 
 public partial class UnsubscribeBrowserWindow : Window
 {
-    // This host is deliberately the isolated alternative to ExternalUriPolicy: unsubscribe pages
-    // stay inside an ephemeral WebView2 profile instead of inheriting browser cookies or sessions.
+    // Web pages stay inside an ephemeral WebView2 profile instead of inheriting
+    // the default browser's cookies or sessions.
     private readonly Uri _initialUri;
     private readonly string _profilePath;
 
@@ -16,7 +16,7 @@ public partial class UnsubscribeBrowserWindow : Window
     {
         InitializeComponent();
         _initialUri = initialUri;
-        _profilePath = Path.Combine(Path.GetTempPath(), "QuickMail", "Unsubscribe", Guid.NewGuid().ToString("N"));
+        _profilePath = Path.Combine(Path.GetTempPath(), "QuickMail", "SafeBrowser", Guid.NewGuid().ToString("N"));
         AddressField.Text = initialUri.AbsoluteUri;
         Loaded += Window_Loaded;
         Closed += Window_Closed;

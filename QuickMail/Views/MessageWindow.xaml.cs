@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
@@ -235,11 +236,17 @@ public partial class MessageWindow : Window
                 "else if(e.ctrlKey&&e.shiftKey&&(e.key==='w'||e.key==='W')){window.chrome.webview.postMessage('ctrl-shift-w');e.preventDefault();}" +
                 "else if(e.ctrlKey&&e.key==='w'){window.chrome.webview.postMessage('ctrl-w');e.preventDefault();}" +
                 "else if(e.ctrlKey&&e.shiftKey&&(e.key==='p'||e.key==='P')){window.chrome.webview.postMessage('ctrl-shift-p');e.preventDefault();}" +
-                "});");
+                "});" +
+                "window.addEventListener('contextmenu',function(e){e.preventDefault();const a=e.target.closest&&e.target.closest('a[href]');if(a)window.chrome.webview.postMessage('message-body-context:'+a.href);});");
 
             MessageBody.CoreWebView2.WebMessageReceived += (_, args) =>
             {
                 var msg = args.TryGetWebMessageAsString();
+                if (msg.StartsWith("message-body-context:", StringComparison.Ordinal))
+                {
+                    Dispatcher.InvokeAsync(() => OpenLinkContextMenu(msg["message-body-context:".Length..]), DispatcherPriority.Input);
+                    return;
+                }
                 switch (msg)
                 {
                     case "escape":     Dispatcher.InvokeAsync(Close,                DispatcherPriority.Input); break;
@@ -291,6 +298,18 @@ public partial class MessageWindow : Window
         {
             LogService.Log("MessageWindow WebView2 init failed", ex);
         }
+    }
+
+    private void OpenLinkContextMenu(string? linkUrl)
+    {
+        if (!Uri.TryCreate(linkUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return;
+
+        var menu = new ContextMenu { PlacementTarget = MessageBody, Placement = PlacementMode.MousePoint };
+        var openSafe = new MenuItem { Header = "Open in safe browser" };
+        openSafe.Click += (_, _) => new UnsubscribeBrowserWindow(uri) { Owner = this }.Show();
+        menu.Items.Add(openSafe);
+        menu.IsOpen = true;
     }
 
     private async Task LoadSelectedMessageAsync()

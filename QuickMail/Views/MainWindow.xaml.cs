@@ -424,6 +424,7 @@ public partial class MainWindow : Window
             send.Visibility = _outgoingQueue is ScheduledSendService && selected.Count > 0 &&
                 selected.All(m => string.Equals(m.FolderName, "Scheduled", StringComparison.OrdinalIgnoreCase))
                 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateNewMailPopupMenu(menu, selected);
         };
         ((ContextMenu)FindResource("ConversationGroupContextMenu")).Opened += (_, _) => RebuildConversationContextFlagsSubmenu();
         ((ContextMenu)FindResource("SenderGroupContextMenu")).Opened       += (_, _) => RebuildSenderContextFlagsSubmenu();
@@ -916,6 +917,28 @@ public partial class MainWindow : Window
     /// </summary>
     public void HandleNotificationActivation(Services.NotificationActivation act)
     {
+        if (act.Action is "muteSender" or "muteDomain")
+        {
+            if (Application.Current is App { NewMailPopupPreferences: { } preferences } &&
+                !string.IsNullOrWhiteSpace(act.Sender))
+            {
+                try
+                {
+                    if (act.Action == "muteSender") preferences.SuppressSender(act.Sender);
+                    else preferences.SuppressDomain(act.Sender);
+                    _vm.StatusText = act.Action == "muteSender"
+                        ? $"New-mail pop-ups disabled for {act.Sender}."
+                        : $"New-mail pop-ups disabled for domain {SpamPolicy.Domain(act.Sender)}.";
+                }
+                catch (Exception ex)
+                {
+                    LogService.Log("Mute new-mail pop-up from notification", ex);
+                    MessageBox.Show(this, ex.Message, "Pop-up preference could not be saved",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
+            return;
+        }
         RestoreFromTray();
         _pendingActivation = act;
         TryProcessPendingActivation();
@@ -5068,6 +5091,13 @@ public partial class MainWindow : Window
             var copyUrl = new MenuItem { Header = "Copy _URL" };
             copyUrl.Click += (_, _) => CopyPreviewUrl(linkUrl!);
             menu.Items.Add(copyUrl);
+            if (Uri.TryCreate(linkUrl, UriKind.Absolute, out var safeUri) &&
+                (safeUri.Scheme == Uri.UriSchemeHttp || safeUri.Scheme == Uri.UriSchemeHttps))
+            {
+                var openSafe = new MenuItem { Header = "Open in safe browser" };
+                openSafe.Click += (_, _) => new UnsubscribeBrowserWindow(safeUri) { Owner = this }.Show();
+                menu.Items.Add(openSafe);
+            }
             menu.Items.Add(new Separator());
         }
 

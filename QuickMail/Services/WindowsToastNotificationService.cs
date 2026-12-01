@@ -94,6 +94,7 @@ public sealed class WindowsToastNotificationService : INotificationService, IDis
                        .AddText(subject);
                 if (!string.IsNullOrWhiteSpace(m.Preview))
                     builder.AddText(m.Preview);
+                AddMuteButtons(builder, m.From);
             }
             else
             {
@@ -142,6 +143,7 @@ public sealed class WindowsToastNotificationService : INotificationService, IDis
                        .AddText(sender);
                 if (!string.IsNullOrWhiteSpace(m.Preview))
                     builder.AddText(m.Preview);
+                AddMuteButtons(builder, m.From);
             }
             else
             {
@@ -178,6 +180,17 @@ public sealed class WindowsToastNotificationService : INotificationService, IDis
         {
             LogService.Log("WindowsToastNotificationService: ShowInfo failed", ex);
         }
+    }
+
+    private static void AddMuteButtons(ToastContentBuilder builder, string from)
+    {
+        var address = SpamPolicy.Address(from);
+        if (address.Length == 0) return;
+
+        builder.AddButton("No pop-up from sender", ToastActivationType.Foreground,
+            new ToastArguments().Add("action", "muteSender").Add("sender", address).ToString());
+        builder.AddButton("No pop-up from domain", ToastActivationType.Foreground,
+            new ToastArguments().Add("action", "muteDomain").Add("sender", address).ToString());
     }
 
     private void OnToastActivated(ToastNotificationActivatedEventArgsCompat e)
@@ -218,9 +231,17 @@ public sealed class WindowsToastNotificationService : INotificationService, IDis
 
         if (args.TryGetValue("action", out var action) && action == "info") return null;
 
+        if (action is "muteSender" or "muteDomain")
+        {
+            var sender = args.Contains("sender") ? args.Get("sender") : null;
+            return SpamPolicy.Address(sender ?? "").Length == 0
+                ? null : new NotificationActivation(Guid.Empty, null, null, action, sender);
+        }
+        if (action is not null and not "openMail") return null;
+
         // accountId is Guid.Empty when absent or unparseable, which the activation handler treats
         // as "just bring the app forward". Discard the bool result explicitly (satisfies CA1806).
-        _ = Guid.TryParse(args.Get("accountId"), out var accountId);
+        _ = Guid.TryParse(args.Contains("accountId") ? args.Get("accountId") : null, out var accountId);
         var folder    = args.Contains("folder") ? args.Get("folder") : null;
         var messageId = args.Contains("messageId") ? args.Get("messageId") : null;
         return new NotificationActivation(accountId, folder, messageId);

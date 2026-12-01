@@ -27,7 +27,7 @@
     <Button DockPanel.Dock="Right" Content="Search" Click="Search_Click" MinWidth="85" Margin="8,0,0,0"/>
     <CheckBox DockPanel.Dock="Right" Content="Everywhere" IsChecked="{Binding Everywhere}" VerticalAlignment="Center" Margin="12,0,0,0"/>
     <TextBox x:Name="SearchBox" Text="{Binding Search,UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Search attachments"
-      ToolTip="Search by attachment filename, message subject or sender. Press Search to run."/>
+      ToolTip="Search filename, subject or sender. Use F:address to filter the sender; combine with ; (AND), e.g. F:@adeyco.com;D&gt;30/6/2026;X:PDF;SMB&gt;0,1. SMB:0,1 matches 0.10 MB as displayed."/>
    </DockPanel>
   </StackPanel>
   <DataGrid x:Name="AttachmentsGrid" Grid.Row="1" ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}"

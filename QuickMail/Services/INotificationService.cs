@@ -8,7 +8,8 @@ namespace QuickMail.Services;
 /// Identifies what a clicked toast should open. <see cref="MessageId"/> is null for the
 /// "N new messages" toast (no single target — the handler just surfaces the account's inbox).
 /// </summary>
-public sealed record NotificationActivation(Guid AccountId, string? Folder, string? MessageId);
+public sealed record NotificationActivation(Guid AccountId, string? Folder, string? MessageId,
+    string Action = "openMail", string? Sender = null);
 
 /// <summary>
 /// Shows Windows toast (app) notifications. The single implementation

@@ -34,6 +34,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\QuickMail\QuickMail.csproj" />
     <ProjectReference Include="..\Tools\QuickMail.Fixtures\QuickMail.Fixtures.csproj" />
   </ItemGroup>

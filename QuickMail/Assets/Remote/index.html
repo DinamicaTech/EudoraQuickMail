@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.ts.net:*; form-action 'self'; base-uri 'none'">
   <title>Buzón · Eudora QuickMail</title>
   <style>
-    /* Barra superior (carpetas, cuenta, redactar) + una vista a la vez: lista o mensaje. Redactar es un diálogo superpuesto. */
+    /* Barra superior (carpetas y cuenta) + una vista a la vez: lista o mensaje. Redactar es un diálogo superpuesto. */
     :root {
       --bg: #f3f5f8; --surface: #ffffff; --surface-2: #eef1f6; --line: #dde2ea;
       --fg: #1b2230; --muted: #626b7c; --accent: #2f5bd3; --accent-fg: #ffffff; --accent-soft: #e3eafb;
@@ -57,7 +57,6 @@
     .select-wrap { position: relative; display: flex; align-items: center; min-width: 0; }
     .select-wrap svg { position: absolute; left: 10px; color: var(--muted); pointer-events: none; }
     .account-select { max-width: 240px; min-width: 0; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 7px 10px 7px 32px; font-size: 13px; }
-    #new { padding: 9px 14px; }
     .more-menu { position: relative; }
     .more-menu summary { list-style: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--muted); cursor: pointer; }
     .more-menu summary::-webkit-details-marker { display: none; }
@@ -73,7 +72,8 @@
     #listing { background: var(--surface); min-height: calc(100vh - 56px); }
     .listhead { padding: 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
     .headrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .headrow h1 { margin: 0; font-family: var(--f-head); font-size: 16px; font-weight: 600; }
+    .headrow h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--f-head); font-size: 16px; font-weight: 600; }
+    .head-actions { display: flex; flex: none; align-items: center; gap: 8px; }
     .density { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 8px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
     .density:hover { color: var(--fg); }
     .density[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
@@ -112,7 +112,9 @@
     .compact .message-date { grid-column: 5; }
     .compact .message-time { grid-column: 6; }
 
-    .pager { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 18px; font-variant-numeric: tabular-nums; }
+    .load-state { padding: 14px; color: var(--muted); text-align: center; }
+    #load-sentinel { min-height: 1px; }
+    .updates { width: 100%; text-align: center; color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 8px; padding: 8px; }
     .empty { padding: 32px 18px; color: var(--muted); text-align: center; }
 
     /* Lectura */
@@ -164,13 +166,10 @@
       .brand { font-size: 16px; }
       .header-tabs { order: 3; flex: 1 1 100%; }
       .account-select { max-width: 52vw; font-size: 16px; }
-      /* Redactar pasa a botón flotante, solo sobre la lista */
-      #new { position: fixed; z-index: 15; right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-        border-radius: 999px; padding: 13px 18px; box-shadow: 0 6px 20px rgb(0 0 0 / .25); }
-      #mail:has(#listing[hidden]) #new { display: none; }
       .listhead { padding: 10px 16px; }
       .search-form input, .field input, .field select, .compose textarea { font-size: 16px; }
-      .message-list { padding-bottom: 80px; }
+      .head-actions { gap: 6px; }
+      .head-actions .button { padding: 6px 9px; }
       /* Fila 1: remitente · fecha · hora. Fila 2: asunto (y extracto) · carpeta */
       .message-row, .compact .message-row { grid-template-columns: 8px minmax(0, 1fr) auto auto; padding: 11px 16px; }
       .message-row .message-date, .compact .message-date { grid-column: 3; }
@@ -194,7 +193,7 @@
     }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
   </style>
-  <script src="app.js?v=20261114" defer></script>
+  <script src="app.js?v=20261114-scroll" defer></script>
 </head>
 <body>
   <template id="clip-icon"><svg class="clip" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7L14 4.5a3.3 3.3 0 0 1 4.7 4.7L10.2 17.7a1.7 1.7 0 0 1-2.4-2.4L15.5 7.6"/></svg></template>
@@ -227,10 +226,6 @@
         </summary><div class="more-popover">
           <button id="refresh" type="button">Actualizar</button><button id="logout" type="button">Salir</button>
         </div></details>
-        <button id="new" class="button primary" type="button">
-          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          Redactar
-        </button>
       </div>
     </header>
     <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -239,20 +234,32 @@
       <div class="listhead">
         <div class="headrow">
           <h1 id="view-title">Todos</h1>
-          <button id="density" class="density" type="button" aria-pressed="true" title="Cambiar densidad del listado">
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
-            <span id="density-label">Compacta</span>
-          </button>
+          <div class="head-actions">
+            <button id="density" class="density" type="button" aria-pressed="true" title="Cambiar densidad del listado">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
+              <span id="density-label">Compacta</span>
+            </button>
+            <button id="new" class="button primary" type="button">
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Redactar
+            </button>
+          </div>
         </div>
         <form id="search-form" class="search-form" role="search">
           <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="search" type="search" maxlength="120" placeholder="Buscar por remitente, asunto o texto" aria-label="Buscar correos">
           <button class="sr-only" type="submit">Buscar</button>
         </form>
+        <button id="updates" class="updates" type="button" hidden>Hay mensajes nuevos · Mostrar</button>
       </div>
       <ul id="messages" class="message-list compact" aria-label="Mensajes"></ul>
       <div id="empty" class="empty" hidden>No hay mensajes para esta selección.</div>
-      <div id="pager" class="pager" hidden><button id="newer" class="button" disabled>Más recientes</button><span id="page-info" class="muted"></span><button id="older" class="button" disabled>Más antiguos</button></div>
+      <div id="load-sentinel">
+        <div id="load-state" class="load-state" role="status" aria-live="polite" hidden>
+          <span id="load-text">Cargando más mensajes…</span>
+          <button id="load-retry" class="button" type="button" hidden>Reintentar</button>
+        </div>
+      </div>
     </section>
 
     <section id="reader" hidden aria-label="Contenido del mensaje">

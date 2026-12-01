@@ -1,16 +1,17 @@
 'use strict';
 const el = id => document.getElementById(id);
 const onPages = location.hostname === 'dinamicatech.github.io';
-const pageSize = 40;
+const pageSize = 100;
 let accounts = [];
-let offset = 0;
 let query = '';
 let view = 'all';
 let selected = null;
 let composeKind = 'new';
 let apiBase = '';
 let bearerToken = null; // Session credentials stay in memory, never browser storage.
-let listRequest = 0;
+let listState = null;
+let listScrollY = 0;
+let lastActivity = Date.now();
 
 function status(message) { el('status').textContent = message || ''; }
 function showView(view) {
@@ -98,7 +99,7 @@ async function loadTabs() {
     if (tab.id === view) button.setAttribute('aria-current', 'page');
     button.addEventListener('click', () => {
       if (view === tab.id) return;
-      view = tab.id; offset = 0;
+      view = tab.id;
       for (const item of nav.children) {
         item.classList.toggle('active', item === button);
         if (item === button) item.setAttribute('aria-current', 'page');
@@ -147,23 +148,103 @@ function messageRow(message) {
   return item;
 }
 
+function messageKey(message) { return `${message.accountId}\u0000${message.folder}\u0000${message.id}`; }
+
+function messageParams(state, offset, limit) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (state.accountId) params.set('accountId', state.accountId);
+  if (state.query) params.set('q', state.query);
+  if (state.view !== 'all') params.set('view', state.view);
+  return params;
+}
+
+function nearListEnd() {
+  return !el('listing').hidden && el('load-sentinel').getBoundingClientRect().top < innerHeight + 1200;
+}
+
+function updateLoadState(state) {
+  if (state !== listState) return;
+  const loading = state.hasMore && !state.buffer.length && nearListEnd();
+  el('load-state').hidden = !state.error && !loading;
+  el('load-text').hidden = !!state.error;
+  el('load-retry').hidden = !state.error;
+}
+
+async function fetchPage(state) {
+  if (state.fetching) return state.fetching;
+  const offset = state.nextOffset;
+  state.fetching = api(`/api/messages?${messageParams(state, offset, pageSize)}`)
+    .then(data => {
+      if (state !== listState) return;
+      state.nextOffset += data.messages.length;
+      state.hasMore = data.hasMore && data.messages.length > 0;
+      if (offset === 0) {
+        state.firstKey = data.messages[0] ? messageKey(data.messages[0]) : null;
+        state.firstDate = data.messages[0]?.date || null;
+      }
+      for (const message of data.messages) {
+        const key = messageKey(message);
+        if (state.seen.has(key)) continue; // New mail can shift offset-based pages.
+        state.seen.add(key);
+        state.buffer.push(message);
+      }
+    })
+    .finally(() => { state.fetching = null; });
+  return state.fetching;
+}
+
+function appendBuffered(state, force = false) {
+  if (state !== listState || (!force && !nearListEnd()) || !state.buffer.length) return;
+  const batch = state.buffer.splice(0, pageSize);
+  el('messages').append(...batch.map(messageRow));
+  state.shown += batch.length;
+  el('empty').hidden = state.shown !== 0;
+  updateLoadState(state);
+  if (state.buffer.length < pageSize * 2 && state.hasMore) void prefetch(state);
+  requestAnimationFrame(() => appendBuffered(state)); // Fill tall screens without a blank gap.
+}
+
+async function prefetch(state) {
+  if (state !== listState || state.prefetching || state.error) return;
+  state.prefetching = true;
+  try {
+    while (state === listState && state.hasMore && state.buffer.length < pageSize * 2) {
+      const offset = state.nextOffset;
+      await fetchPage(state);
+      if (state !== listState || state.nextOffset === offset) break;
+      appendBuffered(state);
+      updateLoadState(state);
+    }
+  } catch (error) {
+    if (state === listState) {
+      state.error = error;
+      updateLoadState(state);
+      status(`No se pudieron cargar más mensajes: ${error.message}`);
+    }
+  } finally { state.prefetching = false; }
+}
+
 async function loadMessages() {
-  const request = ++listRequest;
+  const state = { accountId: el('account-filter').value, query, view,
+    nextOffset: 0, hasMore: true, buffer: [], seen: new Set(), shown: 0,
+    fetching: null, prefetching: false, error: null, firstKey: null, firstDate: null };
+  listState = state;
+  el('messages').replaceChildren();
+  el('empty').hidden = true;
+  el('updates').hidden = true;
+  window.scrollTo(0, 0);
   status(query ? 'Buscando en todas las carpetas…' : 'Cargando mensajes…');
-  const params = new URLSearchParams({ offset: String(offset), limit: String(pageSize) });
-  if (el('account-filter').value) params.set('accountId', el('account-filter').value);
-  if (query) params.set('q', query);
-  if (view !== 'all') params.set('view', view);
-  const data = await api(`/api/messages?${params}`);
-  if (request !== listRequest) return;
-  el('messages').replaceChildren(...data.messages.map(messageRow));
-  el('empty').hidden = data.messages.length !== 0;
-  el('newer').disabled = offset === 0;
-  el('older').disabled = !data.hasMore;
-  el('pager').hidden = data.total <= pageSize;
-  const start = data.messages.length ? offset + 1 : 0;
-  el('page-info').textContent = `${start.toLocaleString('es-ES')}–${(offset + data.messages.length).toLocaleString('es-ES')} de ${data.total.toLocaleString('es-ES')}`;
-  status(query ? `Resultados de «${query}» en ${view === 'all' ? 'todas las carpetas' : el('view-title').textContent}.` : '');
+  try {
+    await fetchPage(state);
+    if (state !== listState) return;
+    appendBuffered(state, true);
+    el('empty').hidden = state.shown !== 0;
+    updateLoadState(state);
+    status(query ? `Resultados de «${query}» en ${view === 'all' ? 'todas las carpetas' : el('view-title').textContent}.` : '');
+    void prefetch(state);
+  } catch (error) {
+    if (state === listState) { state.error = error; updateLoadState(state); status(error.message); }
+  }
 }
 
 async function openMessage(message) {
@@ -195,7 +276,9 @@ async function openMessage(message) {
       attachments.append(chip);
     }
   }
+  listScrollY = window.scrollY;
   showView('reader');
+  window.scrollTo(0, 0);
   status('');
   el('back').focus();
 }
@@ -281,16 +364,16 @@ el('login-form').addEventListener('submit', async event => {
   } catch (error) { el('code').value = ''; alert(error.message); }
 });
 el('account-filter').addEventListener('change', () => {
-  view = 'all'; offset = 0; showView('listing');
+  view = 'all'; showView('listing');
   loadTabs().then(loadMessages).catch(error => status(error.message));
 });
 el('search-form').addEventListener('submit', event => {
-  event.preventDefault(); query = el('search').value.trim(); offset = 0;
+  event.preventDefault(); query = el('search').value.trim();
   loadMessages().catch(error => status(error.message));
 });
 el('search').addEventListener('search', () => {
   if (el('search').value) return;
-  query = ''; offset = 0; loadMessages().catch(error => status(error.message));
+  query = ''; loadMessages().catch(error => status(error.message));
 });
 el('density').addEventListener('click', () => {
   const compact = el('messages').classList.toggle('compact');
@@ -298,20 +381,62 @@ el('density').addEventListener('click', () => {
   el('density').setAttribute('aria-pressed', String(compact));
   el('density-label').textContent = compact ? 'Compacta' : 'Cómoda';
 });
-el('newer').addEventListener('click', () => {
-  offset = Math.max(0, offset - pageSize); loadMessages().catch(error => status(error.message));
+el('load-retry').addEventListener('click', () => {
+  if (!listState) return;
+  listState.error = null;
+  status('');
+  void prefetch(listState);
 });
-el('older').addEventListener('click', () => {
-  offset += pageSize; loadMessages().catch(error => status(error.message));
+el('updates').addEventListener('click', () => {
+  loadTabs().then(loadMessages).catch(error => status(error.message));
 });
+let scrollScheduled = false;
+window.addEventListener('scroll', () => {
+  lastActivity = Date.now();
+  if (scrollScheduled) return;
+  scrollScheduled = true;
+  requestAnimationFrame(() => {
+    scrollScheduled = false;
+    if (listState) appendBuffered(listState);
+  });
+}, { passive: true });
+window.addEventListener('resize', () => { if (listState) appendBuffered(listState); });
+for (const event of ['pointerdown', 'keydown', 'wheel', 'touchmove'])
+  window.addEventListener(event, () => { lastActivity = Date.now(); }, { passive: true });
+
+// New mail is checked only after idle time. Never move a list while it is being scrolled.
+setInterval(async () => {
+  const state = listState;
+  if (!state || state.query || document.hidden || el('mail').hidden || el('listing').hidden ||
+      !el('compose').hidden ||
+      !el('updates').hidden || Date.now() - lastActivity < 15000 || state.checking) return;
+  state.checking = true;
+  try {
+    const data = await api(`/api/messages?${messageParams(state, 0, 1)}`);
+    if (state !== listState) return;
+    const first = data.messages[0];
+    if (!first || messageKey(first) === state.firstKey ||
+        (state.firstDate && new Date(first.date) <= new Date(state.firstDate))) return;
+    if (window.scrollY < 100 && Date.now() - lastActivity >= 15000) {
+      await loadTabs();
+      if (state === listState) await loadMessages();
+    } else el('updates').hidden = false;
+  } catch (error) {
+    if (state === listState) status(`No se pudieron comprobar nuevos mensajes: ${error.message}`);
+  } finally { state.checking = false; }
+}, 60000);
 el('refresh').addEventListener('click', () => {
   el('more').open = false;
   loadTabs().then(loadMessages).catch(error => status(error.message));
 });
 el('new').addEventListener('click', () => prepareCompose('new').catch(error => status(error.message)));
 el('back').addEventListener('click', () => {
-  showView('listing'); el('search').focus();
-  loadTabs().then(loadMessages).catch(error => status(error.message));
+  showView('listing');
+  requestAnimationFrame(() => {
+    window.scrollTo(0, listScrollY);
+    if (listState) appendBuffered(listState);
+  });
+  loadTabs().catch(error => status(error.message));
 });
 el('reply').addEventListener('click', () => prepareCompose('reply').catch(error => status(error.message)));
 el('forward').addEventListener('click', () => prepareCompose('forward').catch(error => status(error.message)));

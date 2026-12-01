@@ -119,6 +119,18 @@ public class QuickSearchParserTests
         Assert.Equal(DateTime.Today.AddDays(dayOffset), range.Start.ToLocalTime().Date);
         Assert.Equal(DateTime.Today.AddDays(dayOffset + 1), range.End.ToLocalTime().Date);
     }
+
+    [Fact]
+    public void ParsesExtensionAndSizeWithEitherDecimalSeparator()
+    {
+        var parsed = QuickSearchParser.Parse("X:PDF;SMB:0,1;D:today");
+        Assert.Equal(QuickSearchField.Extension, parsed.Groups[0].Alternatives[0].Field);
+        Assert.Equal(QuickSearchField.SizeMb, parsed.Groups[1].Alternatives[0].Field);
+        Assert.Equal("=", parsed.Groups[1].Alternatives[0].Operator);
+        Assert.Equal(0.1m, QuickSearchParser.ParseSizeMb("0,1"));
+        Assert.Equal(0.1m, QuickSearchParser.ParseSizeMb("0.1"));
+        Assert.Throws<FormatException>(() => QuickSearchParser.ParseSizeMb("-1"));
+    }
 }
 
 public class AttachmentExtractorTests
@@ -171,6 +183,66 @@ public class AttachmentExtractorTests
 
 public class QuickSearchStoreTests
 {
+    [Fact]
+    public async Task AttachmentExplorerAndMessageSearchCombineDateExtensionAndSize()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "QuickMail-attachment-filters-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var store = new LocalStoreService(new ProfileContext(directory)); store.Initialize();
+            var account = Guid.NewGuid();
+            DateTimeOffset AtNoon(DateTime day) => new(day.Year, day.Month, day.Day, 12, 0, 0,
+                TimeZoneInfo.Local.GetUtcOffset(day.AddHours(12)));
+            foreach (var (id, day, attachments) in new[]
+            {
+                ("mixed", DateTime.Today, new[]
+                {
+                    new AttachmentModel { FileName = "small.PDF", FileSize = 105_000 },
+                    new AttachmentModel { FileName = "big.png", FileSize = 2_097_152 },
+                }),
+                ("large-pdf", DateTime.Today, new[]
+                {
+                    new AttachmentModel { FileName = "large.pdf", FileSize = 2_097_152 },
+                }),
+                ("old-pdf", DateTime.Today.AddDays(-1), new[]
+                {
+                    new AttachmentModel { FileName = "old.pdf", FileSize = 2_097_152 },
+                }),
+            })
+            {
+                var date = AtNoon(day);
+                await store.UpsertSummariesAsync([new MailMessageSummary
+                {
+                    AccountId = account, FolderName = "In", MessageId = id,
+                    From = id == "large-pdf" ? "Carlos <carlos@adeyco.com>" : "Other <other@example.com>",
+                    Subject = id, Date = date, HasAttachments = true,
+                }]);
+                await store.UpsertDetailAsync(new MailMessageDetail
+                {
+                    AccountId = account, FolderName = "In", MessageId = id,
+                    From = id == "large-pdf" ? "Carlos <carlos@adeyco.com>" : "Other <other@example.com>",
+                    Subject = id, Date = date, Attachments = attachments.ToList(),
+                });
+            }
+
+            var explorer = await store.BrowseAttachmentsAsync("D:today;X:PDF;SMB>1", null, TestContext.Current.CancellationToken);
+            Assert.Equal("large.pdf", Assert.Single(explorer).Name);
+            var rounded = await store.BrowseAttachmentsAsync("D:today;X:pdf;SMB:0,1", null, TestContext.Current.CancellationToken);
+            Assert.Equal("small.PDF", Assert.Single(rounded).Name);
+            var from = await store.BrowseAttachmentsAsync("F:@adeyco.com;D:today;X:PDF;SMB>1", null, TestContext.Current.CancellationToken);
+            Assert.Equal("large.pdf", Assert.Single(from).Name);
+            Assert.Empty(await store.BrowseAttachmentsAsync("F:@example.com;D:today;X:PDF;SMB>1", null, TestContext.Current.CancellationToken));
+            var messages = await store.SearchLocalMessagesAsync(new LocalSearchQuery("D:today;X:PDF;SMB>1"), TestContext.Current.CancellationToken);
+            Assert.Equal("large-pdf", Assert.Single(messages.Messages).MessageId);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
+
     [Fact]
     public async Task RelativeDateShortcutsFilterStoredMessagesByLocalDay()
     {

@@ -3,7 +3,7 @@ using System.Text;
 
 namespace QuickMail.Models;
 
-public enum QuickSearchField { Any, To, From, Cc, Subject, Body, AttachmentCount, AttachmentName, AttachmentContent, Date, Unread, Flagged, Incoming, Outgoing, Spam, Notes }
+public enum QuickSearchField { Any, To, From, Cc, Subject, Body, AttachmentCount, AttachmentName, AttachmentContent, Date, Unread, Flagged, Incoming, Outgoing, Spam, Notes, Extension, SizeMb }
 
 public sealed record QuickSearchTerm(QuickSearchField Field, string Operator, string Value, bool Literal = false);
 public sealed record QuickSearchGroup(IReadOnlyList<QuickSearchTerm> Alternatives);
@@ -29,6 +29,8 @@ public static class QuickSearchParser
                 QuickSearchField.Notes => "N:", QuickSearchField.AttachmentName => "AN:",
                 QuickSearchField.AttachmentContent => "AC:",
                 QuickSearchField.Date => "D" + term.Operator,
+                QuickSearchField.Extension => "X:",
+                QuickSearchField.SizeMb => "SMB" + term.Operator,
                 QuickSearchField.AttachmentCount => "A#" + term.Operator,
                 QuickSearchField.Unread => "N", QuickSearchField.Flagged => "F",
                 QuickSearchField.Incoming => "I", QuickSearchField.Outgoing => "O",
@@ -114,6 +116,7 @@ public static class QuickSearchParser
         {
             ("A#", QuickSearchField.AttachmentCount), ("AN", QuickSearchField.AttachmentName),
             ("AC", QuickSearchField.AttachmentContent), ("T", QuickSearchField.To),
+            ("SMB", QuickSearchField.SizeMb), ("X", QuickSearchField.Extension),
             ("F", QuickSearchField.From), ("C", QuickSearchField.Cc),
             ("S", QuickSearchField.Subject), ("B", QuickSearchField.Body), ("D", QuickSearchField.Date),
             ("N", QuickSearchField.Notes),
@@ -127,10 +130,12 @@ public static class QuickSearchParser
             if (op.Length == 0) continue; // ordinary text beginning with a prefix letter
             var value = rest[op.Length..].Trim();
             if (value.Length == 0) throw new FormatException($"Missing value after {prefix}{op}.");
-            if (field is QuickSearchField.AttachmentCount or QuickSearchField.Date)
+            if (field is QuickSearchField.AttachmentCount or QuickSearchField.Date or QuickSearchField.SizeMb)
             {
                 if (op == ":" && field == QuickSearchField.Date && IsRelativeDate(value))
                     op = "="; // Friendly F3 shorthand: d:today / d:yesterday / d:tomorrow.
+                else if (op == ":" && field == QuickSearchField.SizeMb)
+                    op = "=";
                 else if (op == ":")
                     throw new FormatException($"{prefix} requires =, <, <=, > or >=.");
             }
@@ -138,6 +143,15 @@ public static class QuickSearchParser
             return new(field, op, value);
         }
         return new(QuickSearchField.Any, ":", token);
+    }
+
+    public static decimal ParseSizeMb(string value)
+    {
+        var normalized = value.Trim().Replace(',', '.');
+        if (!decimal.TryParse(normalized, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var size)
+            || size < 0 || size > long.MaxValue / 1_048_576m)
+            throw new FormatException($"Invalid size '{value}'. Use a non-negative number of MB, with ',' or '.' as decimal separator.");
+        return size;
     }
 
     public static (DateTimeOffset Start, DateTimeOffset End) ParseDateRange(string value)

@@ -1,11 +1,37 @@
 using System.IO;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using QuickMail.Models;
 
 namespace QuickMail.Services;
 
 public partial class LocalStoreService
 {
+    private static string BuildAttachmentMetadataPredicate(QuickSearchTerm term, SqliteCommand command,
+        string jsonValue, string parameter)
+    {
+        if (term.Field == QuickSearchField.Extension)
+        {
+            var extension = term.Value.Trim().TrimStart('.');
+            if (extension.Length is < 1 or > 16 || extension.Any(c => !char.IsAsciiLetterOrDigit(c)))
+                throw new FormatException($"Invalid file extension '{term.Value}'. Use X:PDF, for example.");
+            command.Parameters.AddWithValue(parameter, "." + extension.ToLowerInvariant());
+            return $"substr(lower(COALESCE(json_extract({jsonValue},'$.FileName'),'')),-length({parameter}))={parameter}";
+        }
+
+        var mb = QuickSearchParser.ParseSizeMb(term.Value);
+        var bytes = mb * 1_048_576m;
+        var size = $"CAST(COALESCE(json_extract({jsonValue},'$.FileSize'),0) AS REAL)";
+        if (term.Operator == "=")
+        {
+            command.Parameters.AddWithValue(parameter, (double)Math.Max(0, bytes - 0.005m * 1_048_576m));
+            command.Parameters.AddWithValue(parameter + "e", (double)(bytes + 0.005m * 1_048_576m));
+            return $"({size}>={parameter} AND {size}<{parameter}e)";
+        }
+        command.Parameters.AddWithValue(parameter, (double)bytes);
+        return $"{size}{term.Operator}{parameter}";
+    }
+
     public async Task<List<AttachmentBrowserItem>> BrowseAttachmentsAsync(string search,
         IReadOnlyList<MailMessageSummary>? scope, CancellationToken ct = default)
     {
@@ -35,6 +61,52 @@ public partial class LocalStoreService
             transaction.Commit();
         }
         await using var command = connection.CreateCommand();
+        var parsed = QuickSearchParser.Parse(search);
+        var filters = new List<string>();
+        var parameterIndex = 0;
+        foreach (var group in parsed.Groups)
+        {
+            var alternatives = new List<string>();
+            foreach (var term in group.Alternatives)
+            {
+                var p = "$filter" + parameterIndex++;
+                switch (term.Field)
+                {
+                    case QuickSearchField.Date:
+                        var (start, end) = QuickSearchParser.ParseDateRange(term.Value);
+                        if (term.Operator == "=")
+                        {
+                            command.Parameters.AddWithValue(p, start.UtcTicks);
+                            command.Parameters.AddWithValue(p + "e", end.UtcTicks);
+                            alternatives.Add($"(s.date_ticks>={p} AND s.date_ticks<{p}e)");
+                        }
+                        else
+                        {
+                            command.Parameters.AddWithValue(p, term.Operator is ">" or "<=" ? end.UtcTicks : start.UtcTicks);
+                            var op = term.Operator switch { ">" => ">=", "<=" => "<", _ => term.Operator };
+                            alternatives.Add($"s.date_ticks{op}{p}");
+                        }
+                        break;
+                    case QuickSearchField.Extension or QuickSearchField.SizeMb:
+                        alternatives.Add(BuildAttachmentMetadataPredicate(term, command, "j.value", p));
+                        break;
+                    case QuickSearchField.Any or QuickSearchField.AttachmentName or QuickSearchField.Subject or QuickSearchField.From:
+                        command.Parameters.AddWithValue(p, term.Value);
+                        var attachmentName = $"instr(lower(COALESCE(json_extract(j.value,'$.FileName'),'')),lower({p}))>0";
+                        alternatives.Add(term.Field switch
+                        {
+                            QuickSearchField.AttachmentName => attachmentName,
+                            QuickSearchField.Subject => $"instr(lower(s.subject),lower({p}))>0",
+                            QuickSearchField.From => $"instr(lower(s.from_disp),lower({p}))>0",
+                            _ => $"({attachmentName} OR instr(lower(s.subject),lower({p}))>0 OR instr(lower(s.from_disp),lower({p}))>0)"
+                        });
+                        break;
+                    default:
+                        throw new FormatException($"{term.Field} is not supported in Attachment Explorer. Use text, F, D, X or SMB.");
+                }
+            }
+            filters.Add("(" + string.Join(" OR ", alternatives) + ")");
+        }
         command.CommandText = """
             SELECT s.account_id,s.unique_id,s.folder_name,s.from_disp,s.subject,s.date_ticks,j.value
             FROM MessageDetail d JOIN MessageSummary s
@@ -43,11 +115,9 @@ public partial class LocalStoreService
             -- Cached detail writes maintain has_attachments, and summary refreshes preserve it.
             -- Use its existing index before reading large MessageDetail rows / expanding JSON.
             WHERE s.has_attachments=1 AND COALESCE(json_extract(j.value,'$.IsInline'),0)=0
-              AND ($q='' OR instr(lower(COALESCE(json_extract(j.value,'$.FileName'),'')),lower($q))>0
-                  OR instr(lower(s.subject),lower($q))>0 OR instr(lower(s.from_disp),lower($q))>0)
-            """ + (scope == null ? "" : " AND EXISTS(SELECT 1 FROM AttachmentScope t WHERE t.a=s.account_id AND t.u=s.unique_id AND t.f=s.folder_name)") +
+            """ + (filters.Count == 0 ? "" : " AND " + string.Join(" AND ", filters)) +
+            (scope == null ? "" : " AND EXISTS(SELECT 1 FROM AttachmentScope t WHERE t.a=s.account_id AND t.u=s.unique_id AND t.f=s.folder_name)") +
             " ORDER BY s.date_ticks DESC,s.account_id,s.unique_id,j.key LIMIT 10001;";
-        command.Parameters.AddWithValue("$q", search.Trim());
         var results = new List<AttachmentBrowserItem>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

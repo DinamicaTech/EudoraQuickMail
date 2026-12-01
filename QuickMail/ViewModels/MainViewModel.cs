@@ -57,6 +57,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // unsupported. Calling into it is an OS side-effect a service owns, not a View-layer type,
     // so it does not violate the no-UI-types-in-ViewModels rule.
     private readonly INotificationService? _notifications;
+    private readonly NewMailPopupPreferenceService? _newMailPopupPreferences;
     // New-mail notification state (UI-thread-owned): threshold excludes the startup backlog;
     // the key set de-dupes across repeated IDLE fires within the session.
     private readonly DateTimeOffset _notifyThresholdUtc = DateTimeOffset.UtcNow;
@@ -2413,7 +2414,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         IRowLayoutService? rowLayoutService = null,
         IWatchService? watchService = null,
         IFolderViewStateService? folderViewState = null,
-        IImapBodyBackfillService? imapBodyBackfill = null)
+        IImapBodyBackfillService? imapBodyBackfill = null,
+        NewMailPopupPreferenceService? newMailPopupPreferences = null)
     {
         _folderViewState = folderViewState;
         _watchService = watchService;
@@ -2440,6 +2442,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _updateCheckService   = updateCheckService;
         _themeService         = themeService;
         _notifications        = notificationService;
+        _newMailPopupPreferences = newMailPopupPreferences;
         _contactSync          = contactSyncService;
         _imapBodyBackfill     = imapBodyBackfill;
         _graphCalendarSync    = graphCalendarSyncService;
@@ -4668,7 +4671,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // message still inside the last-50 IDLE fetch window whose Date is after launch — negligible.
         if (_notifiedMessageKeys.Count > 10_000) _notifiedMessageKeys.Clear();
 
-        var fresh = Helpers.NewMailFilter.SelectNew(incoming, threshold, _notifiedMessageKeys);
+        var fresh = Helpers.NewMailFilter.SelectNew(incoming, threshold, _notifiedMessageKeys)
+            .Where(m => _newMailPopupPreferences?.IsSuppressed(m.From) != true).ToList();
 
         // #270 diagnostics: the user reports an inflated count that re-notifies every ~30 min. This
         // line tells whether the SAME message re-notifies each cycle (dedup key not matching / session
@@ -4811,7 +4815,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var watched = incoming.Where(IsWatchedMessage).ToList();
         if (watched.Count == 0) return;
 
-        var fresh = Helpers.NewMailFilter.SelectNew(watched, _notifyThresholdUtc, _notifiedMessageKeys);
+        var fresh = Helpers.NewMailFilter.SelectNew(watched, _notifyThresholdUtc, _notifiedMessageKeys)
+            .Where(m => _newMailPopupPreferences?.IsSuppressed(m.From) != true).ToList();
         if (fresh.Count == 0) return;
 
         // Same wake/reconnect-backlog guard as the new-mail path: SelectNew has already claimed
@@ -9276,6 +9281,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SetCachedFolders(accountId, refreshed);
         BuildFolderTree();
         return recovery;
+    }
+
+    /// <summary>Refreshes the currently displayed row and folder counts after a remote web read.</summary>
+    public void ApplyRemoteMessageRead(Guid accountId, string folderName, string messageId)
+    {
+        foreach (var message in Messages.Where(message => message.AccountId == accountId &&
+                     message.FolderName == folderName && message.MessageId == messageId))
+            message.IsRead = true;
+        if (SelectedMessage is { } selected && selected.AccountId == accountId &&
+            selected.FolderName == folderName && selected.MessageId == messageId)
+            selected.IsRead = true;
+        ApplyOptimisticReadCountDelta(
+            [new MailMessageSummary { AccountId = accountId, FolderName = folderName, MessageId = messageId }], -1);
+        ScheduleFolderCountRefresh(accountId);
     }
 
     private async Task<HashSet<MailMessageSummary>> RestoreParkedSourcesForActionAsync(

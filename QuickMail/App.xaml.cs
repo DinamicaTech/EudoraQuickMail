@@ -55,6 +55,7 @@ public partial class App : Application
     public MailActivityPolicyService? MailActivityPolicy { get; private set; }
     public SnoozeService? Snooze { get; private set; }
     public UnsubscribePreferenceService? UnsubscribePreferences { get; private set; }
+    public NewMailPopupPreferenceService? NewMailPopupPreferences { get; private set; }
 
     // Held so OnExit can dispose them.
     private GraphSendMailService? _graphSendMail;
@@ -78,6 +79,7 @@ public partial class App : Application
     private PeriodicPop3Receiver? _pop3Receiver;
     private Views.SplashWindow? _startupSplash;
     public ScheduledSendService? ScheduledSender { get; private set; }
+    public PrivateRemoteAccessService? PrivateRemoteAccess { get; private set; }
 
     public async Task<IReadOnlyList<MailOperationFailure>> CheckMailNowAsync(Action<string>? progress = null,
         bool dispatchQueued = true)
@@ -504,6 +506,7 @@ public partial class App : Application
             }
             Snooze = onlineMode ? null : new SnoozeService(localStore);
             UnsubscribePreferences = new UnsubscribePreferenceService(profile);
+            NewMailPopupPreferences = new NewMailPopupPreferenceService(profile);
             splash?.SetStatus("Loading accounts and application settings…");
             // Provider presets + settings discovery for the Add Account dialog. The catalog is a
             // pure lookup table; the discovery service owns an HttpClient, so it is disposed in OnExit.
@@ -872,7 +875,8 @@ public partial class App : Application
                 rowLayoutService: rowLayoutService,
                 watchService: watchService,
                 folderViewState: folderViewState,
-                imapBodyBackfill: probeMode ? null : imapBodyBackfill);
+                imapBodyBackfill: probeMode ? null : imapBodyBackfill,
+                newMailPopupPreferences: NewMailPopupPreferences);
             mainVm.RegisterAccountBackend = a => { if (!probeMode) mailRouter.RegisterAccount(a.Id, BackendFor(a)); };
             mainVm.ImmutableIdRebuildAnnouncePending = immutableIdRebuilt;   // #366 one-time re-sync notice
             // Registers/unregisters the Help command and shows or hides the menu item, and sets
@@ -989,6 +993,15 @@ public partial class App : Application
 
             mainWindow.Show();
             RecordStartupStage("show main window and enter Loaded handler");
+            if (!onlineMode && !probeMode && ScheduledSender != null && MailActivityPolicy != null)
+            {
+                PrivateRemoteAccess = new PrivateRemoteAccessService(profile, credentialService,
+                    accountService, localStore, effectiveMail, ScheduledSender, MailActivityPolicy, configService);
+                PrivateRemoteAccess.MessageRead += (accountId, folder, messageId) =>
+                    mainWindow.Dispatcher.BeginInvoke(() =>
+                        mainWindow.ApplyRemoteMessageRead(accountId, folder, messageId));
+                _ = StartPrivateRemoteAccessIfEnabledAsync();
+            }
 
             // Windows starts the registered mail client with a mailto URI. Handle an initial
             // activation after the main window exists; composing does not require a live receive
@@ -1024,6 +1037,11 @@ public partial class App : Application
     {
         BeginShutdown();
         LogService.Log("Shutdown: App.OnExit disposing application services.");
+        if (PrivateRemoteAccess != null)
+        {
+            try { PrivateRemoteAccess.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            catch (Exception ex) { LogService.Log("Stop private remote access", ex); }
+        }
         _pop3Receiver?.Dispose();
         Snooze?.Dispose();
         ScheduledSender?.Dispose();
@@ -1049,6 +1067,12 @@ public partial class App : Application
         ScreenshotCapture?.Dispose(); // flushes any in-flight PNG save (best effort, bounded)
         LogService.Log("Shutdown: application services disposed.");
         base.OnExit(e);
+    }
+
+    private async Task StartPrivateRemoteAccessIfEnabledAsync()
+    {
+        try { if (PrivateRemoteAccess != null) await PrivateRemoteAccess.StartIfEnabledAsync(); }
+        catch (Exception ex) { LogService.Log("Start private remote access", ex); }
     }
 
     /// <summary>

@@ -751,9 +751,17 @@ public partial class LocalStoreService
 
     private static string BuildQuickSearchPredicate(ParsedQuickSearch query, SqliteCommand command)
     {
-        var groups = new List<string>(); var parameterIndex = 0;
+        var groups = new List<string>(); var attachmentGroups = new List<string>(); var parameterIndex = 0;
         foreach (var group in query.Groups)
         {
+            if (group.Alternatives.All(term => term.Field is QuickSearchField.Extension or QuickSearchField.SizeMb))
+            {
+                var choices = new List<string>();
+                foreach (var term in group.Alternatives)
+                    choices.Add(BuildAttachmentMetadataPredicate(term, command, "j.value", "$q" + parameterIndex++));
+                attachmentGroups.Add("(" + string.Join(" OR ", choices) + ")");
+                continue;
+            }
             var alternatives = new List<string>();
             foreach (var term in group.Alternatives)
             {
@@ -809,6 +817,15 @@ public partial class LocalStoreService
                     }
                     continue;
                 }
+                if (term.Field is QuickSearchField.Extension or QuickSearchField.SizeMb)
+                {
+                    var attachmentFilter = BuildAttachmentMetadataPredicate(term, command, "j.value", p);
+                    alternatives.Add($"(s.has_attachments=1 AND EXISTS(SELECT 1 FROM MessageDetail md " +
+                        $"JOIN json_each(CASE WHEN json_valid(md.attachments_json) THEN md.attachments_json ELSE '[]' END) j " +
+                        $"WHERE md.account_id=s.account_id AND md.unique_id=s.unique_id AND md.folder_name=s.folder_name " +
+                        $"AND COALESCE(json_extract(j.value,'$.IsInline'),0)=0 AND {attachmentFilter}))");
+                    continue;
+                }
 
                 var prefix = !term.Literal && term.Value.EndsWith('*') && term.Value.Count(ch => ch == '*') == 1
                     && !term.Value.Contains('?');
@@ -862,6 +879,12 @@ public partial class LocalStoreService
             }
             groups.Add("(" + string.Join(" OR ", alternatives) + ")");
         }
+        if (attachmentGroups.Count > 0)
+            groups.Add("(s.has_attachments=1 AND EXISTS(SELECT 1 FROM MessageDetail md " +
+                "JOIN json_each(CASE WHEN json_valid(md.attachments_json) THEN md.attachments_json ELSE '[]' END) j " +
+                "WHERE md.account_id=s.account_id AND md.unique_id=s.unique_id AND md.folder_name=s.folder_name " +
+                "AND COALESCE(json_extract(j.value,'$.IsInline'),0)=0 AND " +
+                string.Join(" AND ", attachmentGroups) + "))");
         return groups.Count == 0 ? "1=1" : string.Join(" AND ", groups);
     }
 
@@ -1003,7 +1026,8 @@ public partial class LocalStoreService
     public async Task<LocalSearchResult> LoadLocalPageAsync(Guid? accountId, string? folderName, int limit, int offset,
         LocalSearchSort sort = LocalSearchSort.NewestFirst, bool includeDescendants = false,
         CancellationToken ct = default, IReadOnlyCollection<Guid>? accountIds = null,
-        IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null, long? knownTotal = null)
+        IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null, long? knownTotal = null,
+        IReadOnlyCollection<LocalFolderScope>? folderScopes = null)
     {
         var totalStarted = Stopwatch.GetTimestamp();
         var detail = $"folder={folderName ?? "(all)"}; descendants={includeDescendants}; " +
@@ -1014,6 +1038,7 @@ public partial class LocalStoreService
         var folderFilter = !string.IsNullOrWhiteSpace(folderName)
             ? includeDescendants ? " AND (folder_name=$fn OR (folder_name >= $ds AND folder_name < $de))" : " AND folder_name=$fn"
             : string.Empty;
+        var scopesFilter = BuildFolderScopesFilter("MessageSummary.", folderScopes);
         var order = sort switch
         {
             LocalSearchSort.OldestFirst => "date_ticks ASC",
@@ -1035,6 +1060,7 @@ public partial class LocalStoreService
         };
         var stageStarted = Stopwatch.GetTimestamp();
         await using var conn = await OpenAsync();
+        await PopulateFolderScopesAsync(conn, folderScopes, ct);
         await PopulateExcludedFolderScopesAsync(conn, excludedFolderScopes, ct);
         var excludedFilter = BuildExcludedFolderScopesFilter("MessageSummary.", excludedFolderScopes);
         const string snoozeFilter = "";
@@ -1058,14 +1084,15 @@ public partial class LocalStoreService
                 ? $"""
                     SELECT COALESCE(SUM(amount), 0) FROM (
                         SELECT count(*) AS amount FROM MessageSummary
-                        WHERE 1=1{accountFilter} AND folder_name=$fn{excludedFilter}{snoozeFilter}
+                        WHERE 1=1{accountFilter} AND folder_name=$fn{scopesFilter}{excludedFilter}{snoozeFilter}
                         UNION ALL
                         SELECT count(*) AS amount FROM MessageSummary
-                        WHERE 1=1{accountFilter} AND folder_name >= $ds AND folder_name < $de{excludedFilter}{snoozeFilter}
+                        WHERE 1=1{accountFilter} AND folder_name >= $ds AND folder_name < $de{scopesFilter}{excludedFilter}{snoozeFilter}
                     );
                     """
-                : $"SELECT count(*) FROM MessageSummary WHERE 1=1{accountFilter}{folderFilter}{excludedFilter}{snoozeFilter};";
+                : $"SELECT count(*) FROM MessageSummary WHERE 1=1{accountFilter}{folderFilter}{scopesFilter}{excludedFilter}{snoozeFilter};";
             AddAccountParameters(count, accountId, accountIds);
+            AddFolderScopeParameters(count, folderScopes);
             if (!string.IsNullOrWhiteSpace(folderName)) count.Parameters.AddWithValue("$fn", folderName);
             if (!string.IsNullOrWhiteSpace(folderName) && includeDescendants) AddDescendantRange(count, folderName);
             count.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.UtcTicks);
@@ -1080,10 +1107,11 @@ public partial class LocalStoreService
             SELECT unique_id,account_id,folder_name,internet_message_id,from_disp,to_addr,
                    subject,date_ticks,is_read,preview_text,is_replied,is_forwarded,
                    has_attachments,is_mailing_list,flag_id,message_direction,notes
-            FROM MessageSummary WHERE 1=1{accountFilter}{folderFilter}{excludedFilter}{snoozeFilter}
+            FROM MessageSummary WHERE 1=1{accountFilter}{folderFilter}{scopesFilter}{excludedFilter}{snoozeFilter}
             ORDER BY {order} LIMIT $limit OFFSET $offset;
             """;
         AddAccountParameters(cmd, accountId, accountIds);
+        AddFolderScopeParameters(cmd, folderScopes);
         if (!string.IsNullOrWhiteSpace(folderName)) cmd.Parameters.AddWithValue("$fn", folderName);
         if (!string.IsNullOrWhiteSpace(folderName) && includeDescendants) AddDescendantRange(cmd, folderName);
         cmd.Parameters.AddWithValue("$limit", limit);

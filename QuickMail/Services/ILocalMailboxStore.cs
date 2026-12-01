@@ -17,7 +17,8 @@ public interface ILocalMailboxStore
     Task<LocalSearchResult> LoadLocalPageAsync(Guid? accountId, string? folderName, int limit, int offset,
         LocalSearchSort sort = LocalSearchSort.NewestFirst, bool includeDescendants = false,
         CancellationToken ct = default, IReadOnlyCollection<Guid>? accountIds = null,
-        IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null, long? knownTotal = null) =>
+        IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null, long? knownTotal = null,
+        IReadOnlyCollection<LocalFolderScope>? folderScopes = null) =>
         throw new NotSupportedException("Paged local loading is not implemented by this store.");
     Task MoveLocalMessagesAsync(Guid accountId, string sourceFolder, string destinationFolder,
         IReadOnlyCollection<string> messageIds, CancellationToken ct = default);

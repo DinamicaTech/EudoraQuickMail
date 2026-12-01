@@ -1994,6 +1994,41 @@ remain visible. This is a read-only simulation, not execution or a guarantee of 
 
 See [Attachment investigation](ATTACHMENT-INVESTIGATION.md) for scope, keyboard navigation and limitations.
 
+## Private web access (experimental)
+
+In **Tools > Private web access > Activate remote client**, EQM can install Tailscale through
+Windows Package Manager if necessary, guide you through Tailscale sign-in, and configure a
+private HTTPS endpoint. Installation may request Windows administrator approval; Tailscale
+sign-in and any tailnet HTTPS approval require your interaction. EQM refuses to replace a
+different Serve configuration already using HTTPS port 8443. The static client is published
+at `https://dinamicatech.github.io/EudoraQuickMail/remote/`; enter the private EQM address
+and access code in that page. The activation window provides **Copy private web access URL**,
+**Open remote client web**, and **Copy access code** buttons, with the steps shown alongside them.
+The client files are
+public, but mail content and the access code are not hosted on GitHub Pages. The code and
+short-lived session token stay in browser memory only, so a page reload requires signing in.
+
+Alternatively, enable the local companion and copy its address and access code. The companion
+is disabled by default and listens only at `http://127.0.0.1:48937/`;
+EQM must remain running. Sign in with the access code to browse locally stored messages of
+active accounts, open their text, and compose a new message, reply, or forward. The remote
+list now includes messages from every folder, not only Inbox. Use the account selector for
+one account or all active accounts, and the search box to search across all folders in that
+selection. Each row shows the final part of its QuickMail folder path; hover over it for
+the complete path. The top tabs provide **Todos**, **In**, **Out** and two populated custom
+folder views, with unread counts; **Todos** remains the default across every folder. The
+density button switches between compact and comfortable rows.
+Sending goes through EQM's normal outgoing queue and honours its sending delay and
+offline/backup state.
+The remote editor does not transfer attachments; a forwarded message therefore omits the
+original attachments, with an explicit warning. Opening a message marks it as read in EQM.
+
+For access from another device, connect both devices to the same private Tailscale network.
+Use the private HTTPS address that Tailscale provides, not the `127.0.0.1` address on the other device. Do not use
+Tailscale Funnel, router port forwarding or a public reverse proxy for this feature. Keep
+the access code private. Turning the companion off invalidates its web sessions. If a send
+loses its connection before confirmation, check **Scheduled** or **Sent** in EQM before retrying.
+
 ## Reliability and diagnostics
 
 If delivery succeeds but EQM cannot save the sent copy, the message stays in Scheduled as
