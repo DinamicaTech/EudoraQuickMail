@@ -82,6 +82,18 @@ public class ExternalLinkWiringTests
         var codeBehind = Path.Combine(RepoRoot().FullName, "QuickMail", "Views", xamlFileName + ".cs");
         var source = File.ReadAllText(codeBehind);
 
+        // The isolated safe browser intentionally keeps links inside its temporary WebView2
+        // profile, rather than passing them to the normal browser. Both navigation paths
+        // must still reject non-web schemes; no untrusted URI may reach ShellExecute.
+        if (xamlFileName == "UnsubscribeBrowserWindow.xaml")
+        {
+            Assert.Contains("args.Handled = true", source, StringComparison.Ordinal);
+            Assert.True(source.Split("IsWebUri(uri)", StringSplitOptions.None).Length >= 3,
+                "The safe browser must validate ordinary and new-window navigation.");
+            Assert.DoesNotContain("Process.Start(", source, StringComparison.Ordinal);
+            return;
+        }
+
         // Message content is untrusted, so the URI must go through ExternalUriPolicy's
         // scheme allow-list rather than straight to ShellExecute. MessageWindow reaches it
         // through a local OpenExternal wrapper.
