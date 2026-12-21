@@ -8,6 +8,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Server;
 using MimeKit;
 using QuickMail.Helpers;
 using QuickMail.Models;
@@ -35,6 +38,7 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
     private readonly IConfigService _config;
     private readonly string _settingsPath;
     private readonly string _credentialKey;
+    private readonly string _mcpCredentialKey;
     private readonly int _port;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _sessions = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
@@ -69,6 +73,7 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
         _settingsPath = Path.Combine(profile.ProfileDir, "private-remote-access.json");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(profile.ProfileDir).ToUpperInvariant()));
         _credentialKey = "QuickMail:PrivateRemote:" + Convert.ToHexString(hash.AsSpan(0, 12));
+        _mcpCredentialKey = "QuickMail:PrivateRemoteMcp:" + Convert.ToHexString(hash.AsSpan(0, 12));
     }
 
     public bool IsRunning => _host != null;
@@ -90,6 +95,21 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
         code = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         _credentials.SaveSecret(_credentialKey, code);
         return code;
+    }
+
+    /// <summary>A separate, revocable read-only credential for MCP clients.</summary>
+    public string GetMcpReadToken()
+    {
+        var token = _credentials.GetSecret(_mcpCredentialKey);
+        if (!string.IsNullOrWhiteSpace(token)) return token;
+        return RotateMcpReadToken();
+    }
+
+    public string RotateMcpReadToken()
+    {
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        _credentials.SaveSecret(_mcpCredentialKey, token);
+        return token;
     }
 
     public async Task StartIfEnabledAsync()
@@ -115,6 +135,10 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
                 options.ListenLocalhost(_port);
                 options.Limits.MaxRequestBodySize = 512 * 1024;
             });
+            builder.Services.AddSingleton(this);
+            builder.Services.AddMcpServer()
+                .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
+                .WithTools<PrivateRemoteMcpTools>();
             var host = builder.Build();
             Configure(host);
             try { await host.StartAsync().ConfigureAwait(false); }
@@ -163,6 +187,17 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
             }
+            if (context.Request.Path.StartsWithSegments("/mcp"))
+            {
+                // Native MCP clients use a dedicated bearer credential, never the web cookie
+                // or access code. Browser origins are rejected to avoid cross-site requests.
+                if (!string.IsNullOrEmpty(context.Request.Headers.Origin) ||
+                    !IsMcpAuthenticated(context))
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+            }
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.ContentSecurityPolicy =
                 "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
@@ -187,6 +222,7 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
         });
 
         app.MapGet("/", () => Results.Content(ReadAsset("index.html"), "text/html; charset=utf-8"));
+        app.MapMcp("/mcp");
         app.MapGet("/app.js", () => Results.Content(ReadAsset("app.js"), "text/javascript; charset=utf-8"));
         app.MapGet("/api/session", (HttpContext ctx) => Results.Json(new { authenticated = IsAuthenticated(ctx) }));
         app.MapPost("/api/login", async (HttpContext ctx) =>
@@ -464,6 +500,77 @@ public sealed class PrivateRemoteAccessService : IAsyncDisposable
         _sessions.TryRemove(token, out _);
         return false;
     }
+
+    private bool IsMcpAuthenticated(HttpContext ctx)
+    {
+        var stored = _credentials.GetSecret(_mcpCredentialKey);
+        var authorization = ctx.Request.Headers.Authorization.ToString();
+        if (string.IsNullOrEmpty(stored) || stored.Length != 64 ||
+            !authorization.StartsWith("Bearer ", StringComparison.Ordinal) ||
+            authorization.Length != stored.Length + 7) return false;
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(authorization[7..]));
+    }
+
+    internal IReadOnlyList<AccountModel> McpActiveAccounts() =>
+        _accounts.LoadAccounts().Where(account => account.IsActive).ToArray();
+
+    internal async Task<IReadOnlyList<MailFolderModel>> McpFoldersAsync(Guid accountId)
+    {
+        var folders = await _store.LoadFoldersAsync();
+        return folders.TryGetValue(accountId, out var available)
+            ? available.Where(folder => !folder.IsHeader && !folder.IsContainer).ToArray()
+            : [];
+    }
+
+    internal async Task<LocalSearchPage> McpSearchAsync(string query, Guid? accountId,
+        int limit, int offset, CancellationToken ct, DateTimeOffset? dateFrom = null,
+        DateTimeOffset? dateToExclusive = null, bool? hasAttachments = null,
+        string? attachmentExtension = null, string? folder = null)
+    {
+        if (_store is not ILocalMailboxStore mailboxStore)
+            throw new NotSupportedException("Local message search is unavailable.");
+        var active = McpActiveAccounts();
+        var ids = active.Where(account => accountId == null || account.Id == accountId)
+            .Select(account => account.Id).ToArray();
+        if (ids.Length == 0) return new LocalSearchPage([], false);
+        var folders = await _store.LoadFoldersAsync();
+        var excluded = folders.Where(pair => ids.Contains(pair.Key)).SelectMany(pair => pair.Value)
+            .Where(folder => !folder.IsHeader && !folder.IsContainer &&
+                folder.Kind == SpecialFolderKind.Scheduled)
+            .Select(folder => new LocalFolderScope(folder.AccountId, folder.FullName)).ToArray();
+        return await mailboxStore.SearchLocalMessagesPageAsync(new LocalSearchQuery(query,
+            AccountId: accountId, AccountIds: ids, ExcludedFolderScopes: excluded,
+            FolderName: folder, DateFrom: dateFrom, DateToExclusive: dateToExclusive,
+            HasAttachments: hasAttachments, AttachmentExtension: attachmentExtension,
+            SearchAttachmentContent: true, ExcludeFutureReminders: true,
+            Limit: limit, Offset: offset), ct);
+    }
+
+    internal Task<MailMessageDetail?> McpReadMessageAsync(Guid accountId, string folder, string id) =>
+        LoadMessageAsync(accountId, folder, id);
+
+    internal Task<IReadOnlyList<McpAttachmentRow>> McpAttachmentRowsAsync(
+        IReadOnlyList<MailMessageSummary> messages, CancellationToken ct) =>
+        _store is LocalStoreService local ? local.LoadMcpAttachmentsAsync(messages, ct)
+            : Task.FromResult<IReadOnlyList<McpAttachmentRow>>([]);
+
+    internal Task<IReadOnlyList<ExtractedAttachmentText>> McpAttachmentTextAsync(
+        Guid accountId, string folder, string id, string name, string? sourcePath,
+        CancellationToken ct) =>
+        _store is LocalStoreService local
+            ? local.LoadMcpAttachmentTextAsync(accountId, folder, id, name, sourcePath, ct)
+            : Task.FromResult<IReadOnlyList<ExtractedAttachmentText>>([]);
+
+    internal Task<string?> McpCachedHashAsync(string path, long length, long modifiedTicks,
+        CancellationToken ct) => _store is LocalStoreService local
+            ? local.GetCachedAttachmentHashAsync(path, length, modifiedTicks, ct)
+            : Task.FromResult<string?>(null);
+
+    internal Task McpSaveHashAsync(string path, long length, long modifiedTicks, string sha256,
+        CancellationToken ct) => _store is LocalStoreService local
+            ? local.SaveAttachmentHashAsync(path, length, modifiedTicks, sha256, ct)
+            : Task.CompletedTask;
 
     internal static string FolderLeaf(string folder)
     {

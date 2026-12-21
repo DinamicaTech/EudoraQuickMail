@@ -10,7 +10,13 @@ public sealed record LocalSearchQuery(
     bool IncludeDescendants = false,
     IReadOnlyCollection<Guid>? AccountIds = null,
     IReadOnlyCollection<LocalFolderScope>? FolderScopes = null,
-    IReadOnlyCollection<LocalFolderScope>? ExcludedFolderScopes = null);
+    IReadOnlyCollection<LocalFolderScope>? ExcludedFolderScopes = null,
+    DateTimeOffset? DateFrom = null,
+    DateTimeOffset? DateToExclusive = null,
+    bool? HasAttachments = null,
+    string? AttachmentExtension = null,
+    bool SearchAttachmentContent = false,
+    bool ExcludeFutureReminders = false);
 
 public sealed record LocalFolderScope(Guid AccountId, string FolderName, bool IncludeDescendants = false);
 
@@ -40,6 +46,9 @@ public static class LocalMailConstants
 }
 
 public sealed record LocalSearchResult(IReadOnlyList<MailMessageSummary> Messages, long TotalMatches);
+
+/// <summary>A bounded page that does not require counting every matching message.</summary>
+public sealed record LocalSearchPage(IReadOnlyList<MailMessageSummary> Messages, bool HasMore);
 
 public sealed record AdvancedSearchCriterion(string Field, string Operator, string Value, string Join = "AND");
 public sealed record AdvancedSearchQuery(IReadOnlyList<AdvancedSearchCriterion> Criteria,

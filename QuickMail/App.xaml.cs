@@ -669,7 +669,8 @@ public partial class App : Application
             var ruleService = new RuleService(effectiveMail, localStore, profile.ProfileDir, accountService);
             if (ScheduledSender != null)
             {
-                ruleService.ForwardMessageAsync = new RuleForwardService(effectiveMail, accountService, ScheduledSender).ForwardAsync;
+                ruleService.ForwardMessageWithContextAsync = new RuleForwardService(
+                    effectiveMail, accountService, ScheduledSender, localStore).ForwardAsync;
                 var ruleReplies = new RuleReplyTemplateService(effectiveMail, accountService, templateService, ScheduledSender);
                 ruleService.ReplyTemplateAsync = ruleReplies.ReplyAsync;
                 ruleService.AutoresponseAsync = ruleReplies.AutoresponseAsync;

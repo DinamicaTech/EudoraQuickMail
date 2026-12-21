@@ -12,7 +12,7 @@ public sealed record ScheduledMail(Guid Id, DateTimeOffset SendAtUtc, ComposeMod
     bool SendNowRequested = false);
 
 /// <summary>Durable local outbox with a short periodic dispatcher.</summary>
-public sealed partial class ScheduledSendService : IOutgoingMailQueue, IDisposable
+public sealed partial class ScheduledSendService : IOutgoingMailQueue, IScheduledMailCancellation, IDisposable
 {
     public event Action<MailOperationFailure, bool>? Failed;
     public event Action<Guid>? SentMailChanged;
@@ -185,6 +185,33 @@ public sealed partial class ScheduledSendService : IOutgoingMailQueue, IDisposab
                 await _store.DeleteLocalMessagesAsync(item.Message.AccountId, "Scheduled", [item.LocalMessageId]);
             queue.Remove(item);
             await SaveAsync(queue);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<int> CancelByLocalMessageIdsAsync(
+        IReadOnlyCollection<(Guid AccountId, string LocalMessageId)> messages,
+        CancellationToken ct = default)
+    {
+        if (messages.Count == 0) return 0;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var identities = messages.ToHashSet();
+            var queue = await LoadAsync();
+            var matches = queue.Where(item => item.LocalMessageId != null &&
+                identities.Contains((item.Message.AccountId, item.LocalMessageId))).ToList();
+            if (matches.Any(item => _inFlight.ContainsKey(item.Id)))
+                throw new InvalidOperationException("A selected scheduled message is already being sent. Refresh Scheduled before deleting it.");
+            if (matches.Any(item => item.TransportAccepted))
+                throw new InvalidOperationException("A selected message was already sent and is awaiting archival. It cannot be cancelled.");
+            if (matches.Count == 0) return 0;
+            var ids = matches.Select(item => item.Id).ToHashSet();
+            queue.RemoveAll(item => ids.Contains(item.Id));
+            // Persist cancellation before moving the visible copies to Trash. A failed
+            // local move can leave a stale row, but it cannot revive the sending series.
+            await SaveAsync(queue);
+            return matches.Count;
         }
         finally { _gate.Release(); }
     }

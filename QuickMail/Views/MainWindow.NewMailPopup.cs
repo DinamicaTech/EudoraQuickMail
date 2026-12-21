@@ -18,7 +18,9 @@ public partial class MainWindow
         var valid = address.Length > 0 && preferences != null;
         var blocked = valid && preferences!.IsSuppressed(address);
         senderItem.Visibility = valid && !blocked ? Visibility.Visible : Visibility.Collapsed;
-        domainItem.Visibility = valid && !blocked ? Visibility.Visible : Visibility.Collapsed;
+        domainItem.Visibility = valid && !blocked &&
+            NewMailPopupPreferenceService.CanSuppressDomain(SpamPolicy.Domain(address))
+            ? Visibility.Visible : Visibility.Collapsed;
         enableItem.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
         if (blocked)
         {
@@ -40,6 +42,12 @@ public partial class MainWindow
 
     private void MessageContextMenu_PopupEnable_Click(object sender, RoutedEventArgs e) =>
         ChangeNewMailPopupPreference((service, from) => service.Enable(from), "enabled");
+
+    private void MenuManageNewMailPopups_Click(object sender, RoutedEventArgs e)
+    {
+        if (Application.Current is App { NewMailPopupPreferences: { } preferences })
+            new NewMailPopupPreferencesWindow(preferences) { Owner = this }.ShowDialog();
+    }
 
     private void ChangeNewMailPopupPreference(Action<NewMailPopupPreferenceService, string> action, string result)
     {

@@ -9,7 +9,7 @@ using System.Text.Json;
 namespace QuickMail.Services;
 
 public sealed record GrammarIssue(int Offset, int Length, string Message, string RuleId,
-    IReadOnlyList<string> Replacements);
+    IReadOnlyList<string> Replacements, string Category = "", string IssueType = "");
 
 public sealed class LanguageToolService : IDisposable
 {
@@ -80,6 +80,28 @@ public sealed class LanguageToolService : IDisposable
         return ParseIssues(await response.Content.ReadAsStringAsync(token));
     }
 
+    public async Task<IReadOnlyList<GrammarIssue>> CheckOnlineAsync(string text, string language,
+        CancellationToken token = default)
+    {
+        // The public API is for explicit, user-initiated checks only. Keep the payload
+        // below its documented 20 KB/request ceiling and never silently split/send a draft.
+        if (System.Text.Encoding.UTF8.GetByteCount(text) > 20_000)
+            throw new InvalidOperationException("The text exceeds LanguageTool's 20 KB public API limit. " +
+                "Shorten the message or use the local LanguageTool provider.");
+        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["language"] = language,
+            ["text"] = text,
+        });
+        using var response = await Http.PostAsync("https://api.languagetool.org/v2/check", content, token);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new InvalidOperationException("LanguageTool's public API rate limit was reached. Try again later or choose the local provider.");
+        if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+            throw new InvalidOperationException("LanguageTool rejected this message as too large. Choose the local provider or shorten it.");
+        response.EnsureSuccessStatusCode();
+        return ParseIssues(await response.Content.ReadAsStringAsync(token));
+    }
+
     internal static IReadOnlyList<GrammarIssue> ParseIssues(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -90,7 +112,12 @@ public sealed class LanguageToolService : IDisposable
                 match.GetProperty("rule").GetProperty("id").GetString() ?? string.Empty,
                 match.GetProperty("replacements").EnumerateArray()
                     .Select(value => value.GetProperty("value").GetString() ?? string.Empty)
-                    .Where(value => value.Length > 0).Take(8).ToArray())).ToArray();
+                    .Where(value => value.Length > 0).Take(8).ToArray(),
+                match.GetProperty("rule").TryGetProperty("category", out var category) &&
+                    category.TryGetProperty("name", out var categoryName)
+                    ? categoryName.GetString() ?? string.Empty : string.Empty,
+                match.GetProperty("rule").TryGetProperty("issueType", out var issueType)
+                    ? issueType.GetString() ?? string.Empty : string.Empty)).ToArray();
     }
 
     public static string ApplyPreferredReplacements(string text, IEnumerable<GrammarIssue> issues)

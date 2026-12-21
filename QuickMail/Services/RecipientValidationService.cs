@@ -60,7 +60,7 @@ internal interface IRecipientSmtpProbe
 /// <summary>
 /// Gives compose recipients an evidence-based state without ever sending a message. Syntax and
 /// DNS checks happen automatically; the deliberately more intrusive SMTP RCPT check runs only
-/// after an explicit click on a yellow chip. Definitive SMTP results are remembered per profile.
+/// after an explicit context-menu request. Definitive SMTP results are remembered per profile.
 /// </summary>
 public sealed class RecipientValidationService : IRecipientValidationService, IDisposable
 {
@@ -122,13 +122,13 @@ public sealed class RecipientValidationService : IRecipientValidationService, ID
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new(RecipientValidationState.Indeterminate,
-                "The mail domain check timed out. Click to try an SMTP check.", CanProbe: true);
+                "The mail domain check timed out. Use Check recipient in the context menu to try an SMTP check.", CanProbe: true);
         }
         catch (Exception ex)
         {
             LogService.Log($"Recipient DNS validation failed for {domain}", ex);
             return new(RecipientValidationState.Indeterminate,
-                "The mail domain could not be checked. Click to try an SMTP check.", CanProbe: true);
+                "The mail domain could not be checked. Use Check recipient in the context menu to try an SMTP check.", CanProbe: true);
         }
 
         var result = domainResult.State switch
@@ -137,7 +137,7 @@ public sealed class RecipientValidationService : IRecipientValidationService, ID
                 RecipientValidationState.Invalid, domainResult.Detail),
             RecipientDomainState.AcceptsMail => new RecipientValidationResult(
                 RecipientValidationState.Indeterminate,
-                domainResult.Detail + " The mailbox itself has not been verified. Click to run a one-time SMTP check.",
+                domainResult.Detail + " The mailbox itself has not been verified. Use Check recipient in the context menu for a one-time SMTP check.",
                 CanProbe: true),
             _ => new RecipientValidationResult(
                 RecipientValidationState.Indeterminate, domainResult.Detail, CanProbe: true)

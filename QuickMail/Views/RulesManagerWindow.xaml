@@ -80,6 +80,10 @@
                     <StackPanel Grid.Column="0">
                         <CheckBox Content="SPAM blocks" IsChecked="{Binding ShowSpamFilters}"
                                   ToolTip="Show global sender/domain blocks separately from normal filters."/>
+                        <CheckBox Content="Generic domains rules"
+                                  IsChecked="{Binding ShowGenericDomainRules}"
+                                  ToolTip="Show rules that match an entire free or disposable email domain. They may also affect other senders at that provider, not just the sender you intended."
+                                  AutomationProperties.Name="Show rules for generic email domains"/>
                         <CheckBox Content="See all filters"
                                   IsChecked="{Binding SeeAllFilters}"
                                   Visibility="{Binding HasCompatibilityMessage, Converter={StaticResource BoolToVisibilityConverter}}"
@@ -383,6 +387,20 @@
                         <TextBlock Text="Flag"/>
                         <ComboBox ItemsSource="{Binding DataContext.FlagOptions, RelativeSource={RelativeSource AncestorType=Window}}" SelectedValue="{Binding FlagId}"
                                   SelectedValuePath="Id" DisplayMemberPath="Name" AutomationProperties.Name="Flag to assign or remove"/>
+                    </StackPanel>
+                    <StackPanel x:Name="DownloadDocumentActionPanel">
+                        <StackPanel.Style><Style TargetType="StackPanel">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers><DataTrigger Binding="{Binding Action}" Value="{x:Static models:RuleAction.DownloadUrlDocument}">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger></Style.Triggers>
+                        </Style></StackPanel.Style>
+                        <Button Content="Choose link from matching message…" Click="ChooseDocumentLink_Click"
+                                HorizontalAlignment="Left" Padding="8,3" Margin="0,2,0,6"
+                                AutomationProperties.Name="Choose PDF link from a matching message"/>
+                        <TextBlock Text="{Binding DocumentLinkText, StringFormat='Link label: {0}'}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding DocumentLinkHost, StringFormat='Link host: {0}'}" TextWrapping="Wrap"/>
+                        <TextBlock Text="Only the selected labeled HTTPS link is followed. The result must be a PDF (maximum 20 MB)." TextWrapping="Wrap"/>
                     </StackPanel>
                     <StackPanel x:Name="MoveActionPanel">
                         <StackPanel.Style>

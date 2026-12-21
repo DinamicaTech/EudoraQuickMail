@@ -363,6 +363,31 @@ public class FlagManagerViewModelTests
         Assert.Equal("#E53E3E", svc.Saved[1].ColorHex);
     }
 
+    [Fact]
+    public async Task SetColorEntireRow_SavesPreferenceForSelectedFlag()
+    {
+        var (vm, svc) = await MakeVmAsync();
+        Assert.False(vm.SelectedFlag!.ColorEntireRow);
+
+        await vm.SetColorEntireRowCommand.ExecuteAsync(true);
+
+        Assert.True(vm.SelectedFlag.ColorEntireRow);
+        Assert.True(svc.Saved[0].ColorEntireRow);
+    }
+
+    [Fact]
+    public void MessageRowTint_RequiresEnabledFlagAndTracksColor()
+    {
+        var message = new MailMessageSummary { FlagColorHex = "#E53E3E" };
+        Assert.Null(message.FlagRowTintHex);
+
+        message.FlagColorEntireRow = true;
+        Assert.Equal("#30E53E3E", message.FlagRowTintHex);
+
+        message.FlagColorHex = null;
+        Assert.Null(message.FlagRowTintHex);
+    }
+
     // ── HasSelection / CanDelete ───────────────────────────────────────────────
 
     [Fact]

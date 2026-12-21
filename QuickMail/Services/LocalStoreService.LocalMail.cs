@@ -67,6 +67,64 @@ public partial class LocalStoreService
     public Task SaveLocalMessageAsync(MailMessageDetail message, CancellationToken ct = default) =>
         SaveAuthoritativeMessageAsync(message, null, ct);
 
+    private async Task PreserveRuleDownloadedDocumentsAsync(MailMessageDetail detail)
+    {
+        await using var conn = await OpenAsync();
+        await using var command = conn.CreateCommand();
+        command.CommandText = "SELECT attachments_json FROM MessageDetail WHERE account_id=$aid AND folder_name=$fn " +
+            "AND unique_id=$uid AND attachments_json LIKE '%\"DownloadedLinkKey\":\"%';";
+        command.Parameters.AddWithValue("$aid", detail.AccountId.ToString());
+        command.Parameters.AddWithValue("$fn", detail.FolderName);
+        command.Parameters.AddWithValue("$uid", detail.MessageId);
+        if (await command.ExecuteScalarAsync() is not string json) return;
+        var stored = JsonSerializer.Deserialize<List<AttachmentMeta>>(json) ?? [];
+        foreach (var item in stored.Where(a => !string.IsNullOrEmpty(a.DownloadedLinkKey)))
+        {
+            if (detail.Attachments.Any(a => a.DownloadedLinkKey == item.DownloadedLinkKey)) continue;
+            if (!Path.IsPathFullyQualified(item.PartSpecifier ?? "") || !File.Exists(item.PartSpecifier)) continue;
+            detail.Attachments.Add(new AttachmentModel
+            {
+                FileName = item.FileName, ContentType = item.ContentType, FileSize = item.FileSize,
+                PartSpecifier = item.PartSpecifier, DownloadedLinkKey = item.DownloadedLinkKey,
+            });
+        }
+        detail.HasAttachments = detail.Attachments.Any(a => !a.IsInline);
+    }
+
+    public async Task<bool> AddRuleDownloadedDocumentAsync(MailMessageDetail detail, string linkKey,
+        string fileName, byte[] pdf, CancellationToken ct)
+    {
+        await PreserveRuleDownloadedDocumentsAsync(detail);
+        if (detail.Attachments.Any(a => a.DownloadedLinkKey == linkKey)) return false;
+        var attachment = new AttachmentModel
+        {
+            FileName = fileName, ContentType = "application/pdf", FileSize = pdf.LongLength,
+            DownloadedLinkKey = linkKey, Content = pdf,
+        };
+        await MaterializePop3ResourcesAsync(new MailMessageDetail
+        {
+            Date = detail.Date, Attachments = [attachment],
+        }, ct, "Downloaded");
+        detail.Attachments.Add(attachment);
+        detail.HasAttachments = true;
+        await UpsertDetailAsync(detail);
+        return true;
+    }
+
+    public async Task PreserveDownloadedDocumentsAfterImapMoveAsync(Guid accountId, string destinationFolder,
+        IReadOnlyDictionary<string, string> uidMapping, CancellationToken ct)
+    {
+        foreach (var (oldUid, newUid) in uidMapping)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (oldUid == newUid) continue;
+            var detail = await LoadDetailAsync(accountId, destinationFolder, oldUid);
+            if (detail is null || !detail.Attachments.Any(a => a.DownloadedLinkKey is not null)) continue;
+            detail.MessageId = newUid;
+            await UpsertDetailAsync(detail);
+        }
+    }
+
     private async Task SaveAuthoritativeMessageAsync(MailMessageDetail message, string? uidl, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message.MessageId)) throw new ArgumentException("MessageId is required.");
@@ -74,7 +132,11 @@ public partial class LocalStoreService
         var phase = Stopwatch.GetTimestamp();
         var timingDetails = $"account={message.AccountId}; attachments={message.Attachments.Count}";
         if (uidl is not null)
-            await MaterializePop3ResourcesAsync(message, ct);
+            await MaterializePop3ResourcesAsync(new MailMessageDetail
+            {
+                Date = message.Date,
+                Attachments = message.Attachments.Where(a => a.DownloadedLinkKey is null).ToList(),
+            }, ct);
         else
         {
             var pending = message.Attachments.Where(a => a.Content != null &&
@@ -82,12 +144,13 @@ public partial class LocalStoreService
             if (pending.Count > 0)
                 await MaterializePop3ResourcesAsync(new MailMessageDetail { Date = message.Date, Attachments = pending }, ct, "Local");
         }
+        await PreserveRuleDownloadedDocumentsAsync(message);
         if (uidl is not null)
             PerformanceLogService.Record("POP3 store: materialize attachments", Stopwatch.GetElapsedTime(phase), timingDetails);
         var attachmentJson = message.Attachments.Count == 0 ? null : JsonSerializer.Serialize(
             message.Attachments.Select(a => new
             {
-                a.FileName, a.ContentType, a.FileSize, a.PartSpecifier, a.ContentId, a.IsInline,
+                a.FileName, a.ContentType, a.FileSize, a.PartSpecifier, a.ContentId, a.IsInline, a.DownloadedLinkKey,
             }));
         var hasVisibleAttachments = message.Attachments.Any(a => !a.IsInline);
         phase = Stopwatch.GetTimestamp();
@@ -527,10 +590,37 @@ public partial class LocalStoreService
         command.Parameters.AddWithValue("$fn", message.FolderName);
     }
 
-    public async Task<LocalSearchResult> SearchLocalMessagesAsync(LocalSearchQuery query, CancellationToken ct = default)
+    public Task<LocalSearchResult> SearchLocalMessagesAsync(LocalSearchQuery query, CancellationToken ct = default) =>
+        SearchLocalMessagesCoreAsync(query, countTotal: true, ct);
+
+    public async Task<LocalSearchPage> SearchLocalMessagesPageAsync(LocalSearchQuery query,
+        CancellationToken ct = default)
+    {
+        var limit = Math.Clamp(query.Limit, 1, 100);
+        var result = await SearchLocalMessagesCoreAsync(query with { Limit = limit + 1 },
+            countTotal: false, ct);
+        return new LocalSearchPage(result.Messages.Take(limit).ToArray(), result.Messages.Count > limit);
+    }
+
+    public async Task<LocalSearchPage> LoadLocalPageWithoutCountAsync(Guid? accountId,
+        string? folderName, int limit, int offset, CancellationToken ct = default,
+        IReadOnlyCollection<Guid>? accountIds = null,
+        IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null)
+    {
+        limit = Math.Clamp(limit, 1, 100);
+        var result = await LoadLocalPageCoreAsync(accountId, folderName, limit + 1, offset,
+            LocalSearchSort.NewestFirst, false, ct, accountIds, excludedFolderScopes,
+            null, null, countTotal: false);
+        return new LocalSearchPage(result.Messages.Take(limit).ToArray(), result.Messages.Count > limit);
+    }
+
+    private async Task<LocalSearchResult> SearchLocalMessagesCoreAsync(LocalSearchQuery query,
+        bool countTotal, CancellationToken ct)
     {
         var totalStarted = Stopwatch.GetTimestamp();
-        if (string.IsNullOrWhiteSpace(query.Text)) return new LocalSearchResult([], 0);
+        if (string.IsNullOrWhiteSpace(query.Text) && query.DateFrom == null && query.DateToExclusive == null &&
+            query.HasAttachments == null && query.AttachmentExtension == null && query.FolderName == null &&
+            !query.ExcludeFutureReminders) return new LocalSearchResult([], 0);
         var parsed = QuickSearchParser.Parse(query.Text);
         var terms = parsed.Groups.SelectMany(g => g.Alternatives).ToList();
         var flagOnly = terms.Count > 0 && terms.All(term => term.Field == QuickSearchField.Flagged);
@@ -574,7 +664,7 @@ public partial class LocalStoreService
             LocalSearchSort.AttachmentsLast => "s.has_attachments ASC, s.date_ticks DESC",
             LocalSearchSort.DirectionAscending => "s.message_direction ASC, s.date_ticks DESC",
             LocalSearchSort.DirectionDescending => "s.message_direction DESC, s.date_ticks DESC",
-            _ => "s.date_ticks DESC",
+            _ => "s.date_ticks DESC, s.rowid DESC",
         };
         var stageStarted = Stopwatch.GetTimestamp();
         await using var conn = await OpenAsync();
@@ -586,7 +676,16 @@ public partial class LocalStoreService
         PerformanceLogService.Record("Search SQLite: open and prepare scope",
             Stopwatch.GetElapsedTime(stageStarted), detail);
         await using var predicateCommand = conn.CreateCommand();
-        var predicate = BuildQuickSearchPredicate(parsed, predicateCommand);
+        var predicate = BuildQuickSearchPredicate(parsed, predicateCommand, query.SearchAttachmentContent);
+        var filters = new List<string>();
+        if (query.DateFrom != null) filters.Add("s.date_ticks >= $mcpFrom");
+        if (query.DateToExclusive != null) filters.Add("s.date_ticks < $mcpTo");
+        if (query.HasAttachments != null) filters.Add("s.has_attachments = $mcpHasAttachments");
+        if (query.AttachmentExtension != null)
+            filters.Add("EXISTS(SELECT 1 FROM MessageDetail md JOIN json_each(CASE WHEN json_valid(md.attachments_json) THEN md.attachments_json ELSE '[]' END) j ON 1=1 WHERE md.account_id=s.account_id AND md.unique_id=s.unique_id AND md.folder_name=s.folder_name AND COALESCE(json_extract(j.value,'$.IsInline'),0)=0 AND lower(json_extract(j.value,'$.FileName')) LIKE $mcpExtension)");
+        if (query.ExcludeFutureReminders)
+            filters.Add("NOT (s.date_ticks > $mcpNow AND (s.subject LIKE 'Reminder:%' OR s.subject LIKE 'Follow up:%' OR s.subject LIKE 'Repetition:%'))");
+        var extraFilters = filters.Count == 0 ? "" : " AND " + string.Join(" AND ", filters);
         var offset = Math.Max(0, query.Offset);
         var messages = new List<MailMessageSummary>();
         await using var cmd = conn.CreateCommand();
@@ -597,11 +696,12 @@ public partial class LocalStoreService
             FROM MessageSummary s
             {ftsJoin}
             {detailJoin}
-            WHERE ({predicate}){accountFilter}{folderFilter}{folderScopesFilter}{BuildExcludedFolderScopesFilter("s.", query.ExcludedFolderScopes)}
+            WHERE ({predicate}){accountFilter}{folderFilter}{folderScopesFilter}{BuildExcludedFolderScopesFilter("s.", query.ExcludedFolderScopes)}{extraFilters}
             ORDER BY {order} LIMIT $limit OFFSET $offset;
             """;
         CopyParameters(predicateCommand, cmd);
         AddScopeParameters(cmd, query);
+        AddMcpSearchParameters(cmd, query);
         cmd.Parameters.AddWithValue("$limit", limit);
         cmd.Parameters.AddWithValue("$offset", offset);
         stageStarted = Stopwatch.GetTimestamp();
@@ -615,6 +715,12 @@ public partial class LocalStoreService
                 Stopwatch.GetElapsedTime(stageStarted), $"{detail}; rows={messages.Count}");
         }
         ct.ThrowIfCancellationRequested();
+        if (!countTotal)
+        {
+            PerformanceLogService.Record("Search SQLite: uncounted page",
+                Stopwatch.GetElapsedTime(totalStarted), $"{detail}; rows={messages.Count}");
+            return new LocalSearchResult(messages, -1);
+        }
         long total;
         if (messages.Count < limit && (offset == 0 || messages.Count > 0))
         {
@@ -631,9 +737,10 @@ public partial class LocalStoreService
                 SELECT count(*) FROM MessageSummary s
                 {ftsJoin}
                 {detailJoin}
-                WHERE ({predicate}){accountFilter}{folderFilter}{folderScopesFilter}{BuildExcludedFolderScopesFilter("s.", query.ExcludedFolderScopes)};
+                WHERE ({predicate}){accountFilter}{folderFilter}{folderScopesFilter}{BuildExcludedFolderScopesFilter("s.", query.ExcludedFolderScopes)}{extraFilters};
                 """;
             AddScopeParameters(count, query);
+            AddMcpSearchParameters(count, query);
             stageStarted = Stopwatch.GetTimestamp();
             total = Convert.ToInt64(await count.ExecuteScalarAsync(ct) ?? 0);
             PerformanceLogService.Record("Search SQLite: count matches",
@@ -749,7 +856,17 @@ public partial class LocalStoreService
         await tx.CommitAsync(ct);
     }
 
-    private static string BuildQuickSearchPredicate(ParsedQuickSearch query, SqliteCommand command)
+    private static void AddMcpSearchParameters(SqliteCommand command, LocalSearchQuery query)
+    {
+        if (query.DateFrom != null) command.Parameters.AddWithValue("$mcpFrom", query.DateFrom.Value.UtcTicks);
+        if (query.DateToExclusive != null) command.Parameters.AddWithValue("$mcpTo", query.DateToExclusive.Value.UtcTicks);
+        if (query.HasAttachments != null) command.Parameters.AddWithValue("$mcpHasAttachments", query.HasAttachments.Value ? 1 : 0);
+        if (query.AttachmentExtension != null) command.Parameters.AddWithValue("$mcpExtension", "%." + query.AttachmentExtension.ToLowerInvariant());
+        if (query.ExcludeFutureReminders) command.Parameters.AddWithValue("$mcpNow", DateTimeOffset.UtcNow.UtcTicks);
+    }
+
+    private static string BuildQuickSearchPredicate(ParsedQuickSearch query, SqliteCommand command,
+        bool searchAttachmentContent = false)
     {
         var groups = new List<string>(); var attachmentGroups = new List<string>(); var parameterIndex = 0;
         foreach (var group in query.Groups)
@@ -874,7 +991,10 @@ public partial class LocalStoreService
                           $"SELECT hit.rowid FROM MessageSummary hit WHERE (hit.account_id,hit.unique_id,hit.folder_name) IN " +
                           $"(SELECT account_id,unique_id,folder_name FROM LocalMessageFts WHERE LocalMessageFts MATCH {p}) UNION " +
                           $"SELECT hit.rowid FROM MessageSummary hit WHERE (hit.account_id,hit.unique_id,hit.folder_name) IN " +
-                          $"(SELECT account_id,unique_id,folder_name FROM MessageNotesFts WHERE MessageNotesFts MATCH {p}))",
+                          $"(SELECT account_id,unique_id,folder_name FROM MessageNotesFts WHERE MessageNotesFts MATCH {p})" +
+                          (searchAttachmentContent ? $" UNION SELECT hit.rowid FROM MessageSummary hit WHERE (hit.account_id,hit.unique_id,hit.folder_name) IN " +
+                              $"(SELECT ac.account_id,ac.unique_id,ac.folder_name FROM AttachmentContent ac WHERE ac.fts_rowid IN " +
+                              $"(SELECT rowid FROM AttachmentContentFts WHERE AttachmentContentFts MATCH {p}))" : "") + ")",
                 });
             }
             groups.Add("(" + string.Join(" OR ", alternatives) + ")");
@@ -1023,11 +1143,18 @@ public partial class LocalStoreService
         return new LocalSearchResult(messages, total);
     }
 
-    public async Task<LocalSearchResult> LoadLocalPageAsync(Guid? accountId, string? folderName, int limit, int offset,
+    public Task<LocalSearchResult> LoadLocalPageAsync(Guid? accountId, string? folderName, int limit, int offset,
         LocalSearchSort sort = LocalSearchSort.NewestFirst, bool includeDescendants = false,
         CancellationToken ct = default, IReadOnlyCollection<Guid>? accountIds = null,
         IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes = null, long? knownTotal = null,
-        IReadOnlyCollection<LocalFolderScope>? folderScopes = null)
+        IReadOnlyCollection<LocalFolderScope>? folderScopes = null) =>
+        LoadLocalPageCoreAsync(accountId, folderName, limit, offset, sort, includeDescendants,
+            ct, accountIds, excludedFolderScopes, knownTotal, folderScopes, countTotal: true);
+
+    private async Task<LocalSearchResult> LoadLocalPageCoreAsync(Guid? accountId, string? folderName,
+        int limit, int offset, LocalSearchSort sort, bool includeDescendants, CancellationToken ct,
+        IReadOnlyCollection<Guid>? accountIds, IReadOnlyCollection<LocalFolderScope>? excludedFolderScopes,
+        long? knownTotal, IReadOnlyCollection<LocalFolderScope>? folderScopes, bool countTotal)
     {
         var totalStarted = Stopwatch.GetTimestamp();
         var detail = $"folder={folderName ?? "(all)"}; descendants={includeDescendants}; " +
@@ -1056,7 +1183,7 @@ public partial class LocalStoreService
             LocalSearchSort.AttachmentsLast => "has_attachments ASC, date_ticks DESC",
             LocalSearchSort.DirectionAscending => "message_direction ASC, date_ticks DESC",
             LocalSearchSort.DirectionDescending => "message_direction DESC, date_ticks DESC",
-            _ => "date_ticks DESC",
+            _ => "date_ticks DESC, rowid DESC",
         };
         var stageStarted = Stopwatch.GetTimestamp();
         await using var conn = await OpenAsync();
@@ -1068,7 +1195,11 @@ public partial class LocalStoreService
             Stopwatch.GetElapsedTime(stageStarted), detail);
 
         long total;
-        if (knownTotal.HasValue)
+        if (!countTotal)
+        {
+            total = -1;
+        }
+        else if (knownTotal.HasValue)
         {
             total = Math.Max(0, knownTotal.Value);
             PerformanceLogService.Record("Folder SQLite: use cached message count",

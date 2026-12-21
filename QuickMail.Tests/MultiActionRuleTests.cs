@@ -50,6 +50,21 @@ public sealed class MultiActionRuleTests : IDisposable
     }
 
     [Fact]
+    public async Task ForwardReceivesTheActualManualOrAutomaticExecutionMode()
+    {
+        var service = Service();
+        var rule = ForwardMove(); rule.ApplyAutomatically = true; service.SaveRules([rule]);
+        var observed = new List<bool>();
+        service.ForwardMessageWithContextAsync = (_, _, automaticOnly, _) =>
+        { observed.Add(automaticOnly); return Task.CompletedTask; };
+        var manual = Message();
+        await service.ApplyRulesAsync([manual], manual.AccountId, CancellationToken.None);
+        var automatic = Message(); automatic.Direction = MessageDirection.Incoming;
+        await service.ApplyAutomaticRulesAsync([automatic], automatic.AccountId, CancellationToken.None);
+        Assert.Equal([false, true], observed);
+    }
+
+    [Fact]
     public async Task ForwardFailureDoesNotReadOrMoveOriginal()
     {
         var service = Service(); service.SaveRules([ForwardMove()]);
@@ -58,6 +73,28 @@ public sealed class MultiActionRuleTests : IDisposable
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.ApplyRulesAsync(incoming, message.AccountId, CancellationToken.None));
         Assert.Contains("Completed actions: none", error.Message);
         Assert.Empty(_mail.Events); Assert.Single(incoming); Assert.False(message.IsRead);
+    }
+
+    [Fact]
+    public async Task FailureInSecondMessageIdentifiesThatMessageWithoutRunningLaterActions()
+    {
+        var service = Service(); service.SaveRules([ForwardMove()]);
+        service.ForwardMessageAsync = (_, message, _) => message.MessageId == "second"
+            ? throw new IOException("queue unavailable") : Task.CompletedTask;
+        var first = Message(); first.Subject = "First invoice";
+        var second = Message(); second.AccountId = first.AccountId; second.MessageId = "second";
+        second.Subject = "Second invoice"; second.Date = new DateTimeOffset(2026, 12, 6, 20, 20, 0, TimeSpan.FromHours(1));
+        var incoming = new List<MailMessageSummary> { first, second };
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ApplyRulesAsync(incoming, first.AccountId, CancellationToken.None));
+
+        Assert.Contains("Second invoice", error.Message);
+        Assert.Contains("ID: second", error.Message);
+        Assert.Contains("06/12/2026 20:20", error.Message);
+        Assert.Contains("queue unavailable", error.Message);
+        Assert.DoesNotContain("Message: 'First invoice'", error.Message);
+        Assert.Empty(_mail.Events);
     }
 
     [Fact]
@@ -300,7 +337,7 @@ public sealed class MultiActionRuleWindowTests : WpfTestBase
             editors.Arrange(new System.Windows.Rect(0, 0, 450, editors.DesiredSize.Height)); editors.UpdateLayout();
             var combos = Descendants(editors).OfType<System.Windows.Controls.ComboBox>().Where(c => c.Name == "ActionCombo").ToList();
             Assert.Equal(2, combos.Count);
-            Assert.Equal(10, combos[0].Items.Count);
+            Assert.Equal(11, combos[0].Items.Count);
             combos[0].SelectedValue = RuleAction.Execute;
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             Assert.Equal(RuleAction.Execute, vm.Actions[0].Action);

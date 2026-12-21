@@ -132,6 +132,12 @@ public interface IMailService : IDisposable
     // ── Copy / Move messages ─────────────────────────────────────────────────
     Task CopyMessagesAsync(Guid accountId, string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default);
     Task MoveMessagesAsync(Guid accountId, string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default);
+    async Task<IReadOnlyDictionary<string, string>> MoveMessagesWithMappingAsync(Guid accountId,
+        string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default)
+    {
+        await MoveMessagesAsync(accountId, folderName, messageIds, destinationFolder, ct);
+        return new Dictionary<string, string>();
+    }
 
     // ── Folder CRUD ──────────────────────────────────────────────────────────
     Task CreateFolderAsync(Guid accountId, string? parentFolderName, string name, CancellationToken ct = default);

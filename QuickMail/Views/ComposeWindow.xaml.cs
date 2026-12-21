@@ -2228,6 +2228,9 @@ public partial class ComposeWindow : Window
                                 await CheckHtmlContextGrammarAsync(
                                     root.GetProperty("text").GetString() ?? string.Empty);
                                 return;
+                            case "proofread-request":
+                                await ReviewTextAsync();
+                                return;
                             case "attachment-drop":
                                 var fileName = root.GetProperty("name").GetString() ?? "attachment";
                                 var contentBase64 = root.GetProperty("contentBase64").GetString() ?? string.Empty;
@@ -2582,6 +2585,7 @@ public partial class ComposeWindow : Window
         RichBodyBox.Visibility           = Visibility.Collapsed;
         HtmlBodyEditor.Visibility        = mode == ComposeMode.Html ? Visibility.Visible : Visibility.Collapsed;
         BodyBox.Visibility               = mode == ComposeMode.Html ? Visibility.Collapsed : Visibility.Visible;
+        ReviewTextButton.Visibility      = mode == ComposeMode.Html ? Visibility.Collapsed : Visibility.Visible;
         BodyBox.FontFamily = mode == ComposeMode.Markdown ? new FontFamily("Consolas") : new FontFamily("Segoe UI");
 
         SyncModeSelector();

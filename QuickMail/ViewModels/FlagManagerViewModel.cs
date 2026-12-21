@@ -185,6 +185,14 @@ public partial class FlagManagerViewModel : ObservableObject
         await SaveAsync();
     }
 
+    [RelayCommand]
+    private async Task SetColorEntireRow(bool enabled)
+    {
+        if (SelectedFlag == null || SelectedFlag.ColorEntireRow == enabled) return;
+        SelectedFlag.ColorEntireRow = enabled;
+        await SaveAsync();
+    }
+
     [RelayCommand(CanExecute = nameof(CanMoveUpNow))]
     private async Task MoveUp()
     {

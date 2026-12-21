@@ -1,0 +1,23 @@
+<Window x:Class="QuickMail.Views.ProofreadingLanguageWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Choose proofreading language" Width="370" Height="190"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Theme.WindowBackground}"
+        Foreground="{DynamicResource Theme.TextPrimary}"
+        FontFamily="{DynamicResource Theme.FontFamily}">
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button Content="Cancel" Width="80" IsCancel="True"/>
+      <Button Content="Continue" Width="90" Margin="8,0,0,0" IsDefault="True" Click="Continue_Click"/>
+    </StackPanel>
+    <StackPanel>
+      <TextBlock Text="Select the language of this message:" Margin="0,0,0,10"/>
+      <ComboBox x:Name="LanguageBox" SelectedIndex="0" AutomationProperties.Name="Proofreading language">
+        <ComboBoxItem Content="Español" Tag="es-ES"/>
+        <ComboBoxItem Content="Català" Tag="ca-ES"/>
+        <ComboBoxItem Content="English" Tag="en-US"/>
+      </ComboBox>
+    </StackPanel>
+  </DockPanel>
+</Window>

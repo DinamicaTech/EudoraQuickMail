@@ -106,6 +106,9 @@
                           IsEnabled="{Binding IsFormattingAvailable}" Click="MenuShowFormatting_Click"/>
             </MenuItem>
             <MenuItem Header="_Tools">
+                <MenuItem Header="_Review text…" Click="MenuReviewText_Click"/>
+                <MenuItem Header="Proofreading _provider…" Click="MenuProofreadingProvider_Click"/>
+                <Separator/>
                 <MenuItem Header="Check _Spelling…" InputGestureText="F7"
                           IsEnabled="{Binding IsSpellNavAvailable}"
                           Click="MenuCheckSpelling_Click"/>
@@ -215,6 +218,9 @@
                 <ComboBoxItem Content="Markdown"/>
                 <ComboBoxItem Content="HTML"/>
             </ComboBox>
+            <Button DockPanel.Dock="Left" x:Name="ReviewTextButton" Content="Review text…"
+                    Click="MenuReviewText_Click" Margin="0,2,6,0"
+                    AutomationProperties.Name="Review message spelling grammar and style"/>
             <WrapPanel x:Name="NormalComposeButtons" DockPanel.Dock="Right" HorizontalAlignment="Right">
                 <TextBlock Text="Follow up (days):" VerticalAlignment="Center" Margin="6,0,4,0"/>
                 <ComboBox Width="60" IsEditable="True" ItemsSource="{Binding FollowUpPresets}"
@@ -560,6 +566,7 @@
                               AutomationProperties.Name="HTML message body"
                               Margin="0,4"/>
             </Grid>
+
         </Grid>
     </DockPanel>
     </DockPanel>

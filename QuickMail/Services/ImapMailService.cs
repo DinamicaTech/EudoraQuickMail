@@ -665,6 +665,10 @@ public class ImapMailService : IMailService, IChangeNotifier, IConnectionProbe
     }
 
     public async Task MoveMessagesAsync(Guid accountId, string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default)
+        => _ = await MoveMessagesWithMappingAsync(accountId, folderName, messageIds, destinationFolder, ct);
+
+    public async Task<IReadOnlyDictionary<string, string>> MoveMessagesWithMappingAsync(Guid accountId,
+        string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default)
     {
         var started = Stopwatch.GetTimestamp();
         var perf = $"account={accountId}; source={folderName}; destination={destinationFolder}; messages={messageIds.Count}";
@@ -686,9 +690,10 @@ public class ImapMailService : IMailService, IChangeNotifier, IConnectionProbe
             Stopwatch.GetElapsedTime(connected, foldersReady), perf);
         await FilterOperationTrace.RunAsync("IMAP: move/open folder", perf,
             "Opening the IMAP source folder…", () => folder.OpenAsync(FolderAccess.ReadWrite, ct));
+        MailKit.UniqueIdMap uidMap;
         try
         {
-            await FilterOperationTrace.RunAsync("IMAP: move/MOVE", perf,
+            uidMap = await FilterOperationTrace.RunAsync("IMAP: move/MOVE", perf,
                 $"Moving {messageIds.Count:N0} message(s) on the IMAP server…",
                 () => folder.MoveToAsync(messageIds.Select(ToUid).ToList(), dest, ct));
         }
@@ -699,6 +704,12 @@ public class ImapMailService : IMailService, IChangeNotifier, IConnectionProbe
         }
         PerformanceLogService.Record("IMAP: move messages END",
             Stopwatch.GetElapsedTime(started), perf);
+        var mapping = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var oldUid in uidMap.Keys)
+            if (uidMap.TryGetValue(oldUid, out var newUid))
+                mapping[oldUid.Id.ToString(CultureInfo.InvariantCulture)] =
+                    newUid.Id.ToString(CultureInfo.InvariantCulture);
+        return mapping;
     }
 
     private static async Task<IMailFolder> GetOrCreateFolderPathAsync(

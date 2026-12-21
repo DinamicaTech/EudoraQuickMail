@@ -198,4 +198,56 @@ public partial class MainWindow
                 "Private web access", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    private void PrivateWebAccessCopyMcpAddress_Click(object sender, RoutedEventArgs e)
+    {
+        Clipboard.SetText(PrivateRemoteAccessService.LocalUrl + "mcp");
+        MessageBox.Show(this,
+            "Local read-only MCP address copied. Enable private web access first. " +
+            "For a client on another device in your Tailscale network, append /mcp to its private HTTPS address. " +
+            "The MCP client must send the separate MCP read token as an Authorization: Bearer header.",
+            "EQM MCP", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void PrivateWebAccessCopyMcpToken_Click(object sender, RoutedEventArgs e)
+    {
+        var service = (Application.Current as App)?.PrivateRemoteAccess;
+        if (service == null) return;
+        try
+        {
+            Clipboard.SetText(service.GetMcpReadToken());
+            MessageBox.Show(this,
+                "Read-only MCP token copied. It grants access to messages in all active accounts. " +
+                "Treat it like a password and clear your clipboard after use. " +
+                "It is separate from the remote web access code.",
+                "EQM MCP", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogService.Log("Copy MCP read token", ex);
+            MessageBox.Show(this, "Could not load the MCP token: " + ex.Message,
+                "EQM MCP", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void PrivateWebAccessRotateMcpToken_Click(object sender, RoutedEventArgs e)
+    {
+        var service = (Application.Current as App)?.PrivateRemoteAccess;
+        if (service == null) return;
+        if (MessageBox.Show(this,
+            "Replace the MCP read token? Existing AI clients will lose access until configured with the new token.",
+            "Rotate MCP read token", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        try
+        {
+            Clipboard.SetText(service.RotateMcpReadToken());
+            MessageBox.Show(this, "New MCP read token copied. Update your MCP clients and clear the clipboard after use.",
+                "EQM MCP", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogService.Log("Rotate MCP read token", ex);
+            MessageBox.Show(this, "Could not rotate the MCP token: " + ex.Message,
+                "EQM MCP", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
 }

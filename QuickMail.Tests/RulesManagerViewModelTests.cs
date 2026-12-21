@@ -60,6 +60,43 @@ public class RulesManagerViewModelTests
     }
 
     [Fact]
+    public void GenericDomainsRules_ShowsOnlyBroadRulesForSharedProviders()
+    {
+        var gmail = new MailRule { Name = "Gmail domain", FromContains = "@gmail.com" };
+        var disposable = new MailRule { Name = "Disposable domain", FromContains = "mailinator.com" };
+        var free = new MailRule { Name = "Free domain", FromContains = "*@web.de" };
+        var corporate = new MailRule { Name = "Corporate domain", FromContains = "@dinamica.tech" };
+        var sender = new MailRule { Name = "One sender", FromContains = "alice@gmail.com" };
+        var inactive = new MailRule { Name = "Inactive From", UseFromCondition = false, FromContains = "@gmail.com" };
+        var vm = new RulesManagerViewModel(new StubRuleService
+        {
+            LoadedRules = [gmail, disposable, free, corporate, sender, inactive],
+        }, accounts: []);
+
+        vm.ShowGenericDomainRules = true;
+
+        Assert.Equal(3, vm.VisibleRuleCount);
+        Assert.Equal([gmail, disposable, free], vm.RulesView.Cast<MailRule>().ToArray());
+        Assert.Same(gmail, vm.SelectedRule);
+    }
+
+    [Fact]
+    public void GenericDomainsRules_AndSpamBlocks_AreSeparateViews()
+    {
+        var vm = new RulesManagerViewModel(new StubRuleService
+        {
+            LoadedRules = [new MailRule { Name = "Gmail domain", FromContains = "@gmail.com" },
+                new MailRule { Name = "Spam", IsSpamFilter = true, FromContains = "spammer@example.com" }],
+        }, accounts: []);
+
+        vm.ShowGenericDomainRules = true;
+        vm.ShowSpamFilters = true;
+
+        Assert.False(vm.ShowGenericDomainRules);
+        Assert.Equal("Spam", Assert.Single(vm.RulesView.Cast<MailRule>()).Name);
+    }
+
+    [Fact]
     public void SelectExistingCompatibleRule_KeepsCompatibleListFilterActive()
     {
         var accountId = Guid.NewGuid();

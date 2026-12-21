@@ -12,6 +12,8 @@ public interface ILocalStoreService
 
     Task UpsertSummariesAsync(IEnumerable<MailMessageSummary> summaries);
     Task<List<MailMessageSummary>> LoadAllSummariesAsync();
+    async Task<List<MailMessageSummary>> LoadRecentSummariesAsync(int limit, int offset = 0) =>
+        (await LoadAllSummariesAsync()).OrderByDescending(message => message.Date).Skip(offset).Take(limit).ToList();
     Task<List<MailMessageSummary>> LoadAllSummariesAsync(Guid accountId);
     Task<List<MailMessageSummary>> LoadFolderSummariesAsync(Guid accountId, string folderName, int? limit = null);
     Task<IReadOnlyList<(string Id, DateTimeOffset ReceivedUtc, bool IsRead)>> LoadFolderMessageIdDatesUnfilteredAsync(

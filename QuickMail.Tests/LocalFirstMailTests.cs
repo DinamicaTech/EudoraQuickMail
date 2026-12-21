@@ -274,6 +274,60 @@ public sealed class LocalFirstMailTests : IDisposable
         vm.Dispose();
     }
 
+    [Theory]
+    [InlineData(BackendKind.Pop3Smtp)]
+    [InlineData(BackendKind.LocalArchive)]
+    public async Task CanonicalIn_IncludesNewLocalAccountWithoutBinding(BackendKind backend)
+    {
+        var owner = new AccountModel
+        {
+            Id = Guid.NewGuid(), AccountName = "Owner", Username = "owner@example.test",
+            BackendKind = BackendKind.Pop3Smtp, IsActive = true, FolderTreeRootName = "Eudora",
+        };
+        var added = new AccountModel
+        {
+            Id = Guid.NewGuid(), AccountName = "Added", Username = "added@example.test",
+            BackendKind = backend, IsActive = true, FolderTreeRootId = owner.Id,
+        };
+        var other = new AccountModel
+        {
+            Id = Guid.NewGuid(), AccountName = "Other", Username = "other@example.test",
+            BackendKind = backend, IsActive = true, FolderTreeRootName = "Other root",
+        };
+        var store = CreateStore();
+        foreach (var account in new[] { owner, other })
+            await store.SaveFoldersAsync(account.Id,
+                [new MailFolderModel { AccountId = account.Id, FullName = "In", DisplayName = "In", Kind = SpecialFolderKind.Inbox }]);
+        new LocalFolderTreeMigrationService().BuildShadowTree(
+            Path.Combine(_directory, "mail.db"), [owner, other]);
+        await store.SaveFoldersAsync(added.Id,
+            [new MailFolderModel { AccountId = added.Id, FullName = "In", DisplayName = "In", Kind = SpecialFolderKind.Inbox }]);
+        await store.SaveLocalMessageAsync(Message(added.Id, "In", "new-arrival", "body"));
+        var canonical = (await store.LoadCanonicalLocalFolderTreeAsync())!.Folders.Single(folder =>
+            folder.RootId == owner.Id && folder.CanonicalPath == "In");
+        Assert.DoesNotContain(canonical.Bindings, binding => binding.AccountId == added.Id);
+
+        using var vm = new MainViewModel(
+            new StubImapMailService(), new StubAccountService(), new StubCredentialService(),
+            store, new StubOAuthService(), new StubSyncService(), new StubConfigService(),
+            new StubCommandRegistry(), new StubViewService(), new StubRuleService(), new StubSmtpService());
+        vm.LoadAccountList([owner, other, added]);
+        await vm.InitialLoadAsync();
+        var inbox = new MailFolderModel
+        {
+            FullName = "\u0000LocalFolder:" + canonical.FolderId.ToString("D"),
+            DisplayName = "In", Kind = SpecialFolderKind.Inbox,
+        };
+        var sources = vm.FolderScopedAggregateSources(inbox.FullName).ToList();
+        Assert.Single(sources.Where(source => source.Account.Id == owner.Id));
+        Assert.Single(sources.Where(source => source.Account.Id == added.Id));
+        Assert.DoesNotContain(sources, source => source.Account.Id == other.Id);
+        await vm.SelectFolderCommand.ExecuteAsync(inbox);
+        Assert.Contains(vm.Messages, message => message.MessageId == "new-arrival");
+        await vm.SelectFolderCommand.ExecuteAsync(inbox);
+        Assert.Contains(vm.Messages, message => message.MessageId == "new-arrival");
+    }
+
     [Fact]
     public async Task CanonicalFolder_UsesBindingCreatedAfterStartupBeforePhysicalCacheRefresh()
     {
@@ -453,6 +507,57 @@ public sealed class LocalFirstMailTests : IDisposable
             folder.Bindings.Any(binding => binding.AccountId == account.Id));
         Assert.Contains(canonical.Folders, folder => folder.Kind == SpecialFolderKind.Scheduled &&
             folder.Bindings.Any(binding => binding.AccountId == account.Id));
+    }
+
+    [Theory]
+    [InlineData(BackendKind.Pop3Smtp)]
+    [InlineData(BackendKind.ImapSmtp)]
+    public async Task DeletingScheduledRepetition_CancelsSeriesAndRemovesOnlySelectedCopy(
+        BackendKind backendKind)
+    {
+        var account = new AccountModel
+        {
+            Id = Guid.NewGuid(), AccountName = "POP", Username = "sender@example.test",
+            BackendKind = backendKind, FolderTreeRootId = Guid.NewGuid(),
+            FolderTreeRootName = "Local mail", IsActive = true,
+        };
+        var store = CreateStore();
+        var profile = new ProfileContext(_directory);
+        var accounts = new AccountService(profile);
+        accounts.SaveAccounts([account]);
+        var localMail = new LocalMailService(store, accounts);
+        var sender = new StubSmtpService();
+        using var queue = new ScheduledSendService(profile, sender, accounts,
+            new StubCredentialService(), store, localMail);
+        var start = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(2));
+        var when = RepeatedSending.AtEight(start, "UTC");
+        var seriesId = await queue.ScheduleAsync(new ComposeModel
+        {
+            AccountId = account.Id, To = "recipient@example.test", Subject = "Repetition: report",
+            Body = "body", Repetition = new(1, start.AddDays(5), "UTC"),
+        }, when);
+        var otherId = await queue.ScheduleAsync(new ComposeModel
+        {
+            AccountId = account.Id, To = "other@example.test", Subject = "Other message", Body = "other",
+        }, when);
+        var summary = (await store.LoadLocalPageAsync(account.Id, "Scheduled", 10, 0)).Messages
+            .Single(message => message.Subject == "Repetition: report");
+
+        IMailService mailbox = backendKind == BackendKind.Pop3Smtp
+            ? localMail : new StubImapMailService();
+        using var vm = new MainViewModel(mailbox, accounts, new StubCredentialService(),
+            store, new StubOAuthService(), new StubSyncService(), new StubConfigService(),
+            new StubCommandRegistry(), new StubViewService(), new StubRuleService(), sender)
+        { ScheduledCancellation = queue };
+        vm.LoadAccountList([account]);
+        await vm.DeleteMessagesAsync([summary]);
+
+        Assert.DoesNotContain(await queue.GetSnapshotAsync(), item => item.Id == seriesId);
+        Assert.Contains(await queue.GetSnapshotAsync(), item => item.Id == otherId);
+        Assert.Equal(1, (await store.LoadLocalPageAsync(account.Id, "Scheduled", 10, 0)).TotalMatches);
+        Assert.Equal(0, (await store.LoadLocalPageAsync(account.Id, "Trash", 10, 0)).TotalMatches);
+        await queue.DispatchDueAsync();
+        Assert.Empty(sender.Sent);
     }
 
     [Fact]
@@ -1453,6 +1558,83 @@ public sealed class LocalFirstMailTests : IDisposable
         var store = new LocalStoreService(new ProfileContext(_directory));
         store.Initialize();
         return store;
+    }
+
+    [Fact]
+    public async Task DownloadedRuleDocument_RemainsAttachedAfterDetailRefreshAndIsNotDuplicated()
+    {
+        var accountId = Guid.NewGuid();
+        var store = CreateStore();
+        var original = Message(accountId, "In", "linked-invoice", "Invoice email");
+        original.HtmlBody = "<a href=\"https://billing.example.test/invoice\">Download invoice</a>";
+        await store.SaveLocalMessageAsync(original);
+        var detail = (await store.LoadDetailAsync(accountId, "In", original.MessageId))!;
+
+        var added = await store.AddRuleDownloadedDocumentAsync(detail, "rule-link-key",
+            "Invoice.pdf", System.Text.Encoding.ASCII.GetBytes("%PDF-test"), TestContext.Current.CancellationToken);
+        Assert.True(added);
+        var attached = (await store.LoadDetailAsync(accountId, "In", original.MessageId))!;
+        var document = Assert.Single(attached.VisibleAttachments);
+        Assert.Equal("rule-link-key", document.DownloadedLinkKey);
+        Assert.True(File.Exists(document.PartSpecifier));
+        Assert.True(Assert.Single(await store.LoadFolderSummariesAsync(accountId, "In")).HasAttachments);
+
+        // An IMAP body refresh must retain the locally downloaded PDF.
+        await store.UpsertDetailAsync(original);
+        var refreshed = (await store.LoadDetailAsync(accountId, "In", original.MessageId))!;
+        Assert.Single(refreshed.VisibleAttachments);
+        await store.SavePop3MessageAsync("linked-invoice-uid", original, TestContext.Current.CancellationToken);
+        Assert.Single((await store.LoadDetailAsync(accountId, "In", original.MessageId))!.VisibleAttachments);
+        Assert.False(await store.AddRuleDownloadedDocumentAsync(refreshed, "rule-link-key",
+            "Invoice.pdf", System.Text.Encoding.ASCII.GetBytes("%PDF-test"), TestContext.Current.CancellationToken));
+        Assert.Single((await store.LoadDetailAsync(accountId, "In", original.MessageId))!.VisibleAttachments);
+    }
+
+    [Fact]
+    public async Task DownloadedRuleDocument_FollowsImapMoveToNewUid()
+    {
+        var accountId = Guid.NewGuid();
+        var store = CreateStore();
+        await store.SaveFoldersAsync(accountId,
+        [
+            Folder(accountId, "INBOX", container: false),
+            Folder(accountId, "Invoices", container: false),
+        ]);
+        var original = Message(accountId, "INBOX", "10", "Invoice email");
+        await store.SaveLocalMessageAsync(original);
+        var detail = (await store.LoadDetailAsync(accountId, "INBOX", "10"))!;
+        await store.AddRuleDownloadedDocumentAsync(detail, "invoice-link", "Invoice.pdf",
+            System.Text.Encoding.ASCII.GetBytes("%PDF-test"), TestContext.Current.CancellationToken);
+
+        await store.MoveLocalMessagesAsync(accountId, "INBOX", "Invoices", ["10"]);
+        await store.PreserveDownloadedDocumentsAfterImapMoveAsync(accountId, "Invoices",
+            new Dictionary<string, string> { ["10"] = "27" }, TestContext.Current.CancellationToken);
+
+        var moved = (await store.LoadDetailAsync(accountId, "Invoices", "27"))!;
+        var downloaded = Assert.Single(moved.VisibleAttachments);
+        Assert.Equal("invoice-link", downloaded.DownloadedLinkKey);
+        Assert.True(File.Exists(downloaded.PartSpecifier));
+        var serverRefresh = Message(accountId, "Invoices", "27", "Invoice email");
+        await store.UpsertDetailAsync(serverRefresh);
+        Assert.Single((await store.LoadDetailAsync(accountId, "Invoices", "27"))!.VisibleAttachments);
+    }
+
+    [Fact]
+    public async Task RecentRuleSamples_IncludeIncomingAndSkipFutureScheduledMail()
+    {
+        var accountId = Guid.NewGuid();
+        var store = CreateStore();
+        var incoming = Message(accountId, "In", "received", "invoice");
+        incoming.Direction = MessageDirection.Incoming;
+        var scheduled = Message(accountId, "Scheduled", "future", "later");
+        scheduled.Direction = MessageDirection.Outgoing;
+        scheduled.Date = DateTimeOffset.UtcNow.AddDays(1);
+        await store.SaveLocalMessageAsync(incoming);
+        await store.SaveLocalMessageAsync(scheduled);
+
+        var samples = await store.LoadRecentSummariesAsync(10);
+
+        Assert.Equal("received", Assert.Single(samples).MessageId);
     }
 
     private static MailFolderModel Folder(Guid accountId, string name, bool container) => new()

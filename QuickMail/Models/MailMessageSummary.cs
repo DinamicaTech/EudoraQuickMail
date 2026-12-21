@@ -123,7 +123,18 @@ public partial class MailMessageSummary : ObservableObject
 
     /// <summary>Hex color of the applied flag, denormalized for rendering. Null when unflagged.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FlagRowTintHex))]
     private string? _flagColorHex;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FlagRowTintHex))]
+    private bool _flagColorEntireRow;
+
+    /// <summary>A translucent tint; text retains the normal theme foreground.</summary>
+    public string? FlagRowTintHex => FlagColorEntireRow &&
+        FlagColorHex is { Length: 7 } hex && hex[0] == '#'
+            ? "#30" + hex[1..]
+            : null;
 
     /// <summary>True when this message has a named flag applied.</summary>
     public bool IsFlagged => FlagId is not null;

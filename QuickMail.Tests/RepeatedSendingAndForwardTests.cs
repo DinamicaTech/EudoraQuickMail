@@ -85,6 +85,26 @@ public sealed class RepeatedSendingAndForwardTests : IDisposable
     }
 
     [Fact]
+    public async Task CancelScheduledBatch_DoesNotRemoveAnyItemIfOneWasAlreadyAccepted()
+    {
+        var accepted = Due(accepted: true) with { LocalMessageId = "scheduled-accepted" };
+        var pending = Due() with { LocalMessageId = "scheduled-pending" };
+        await File.WriteAllTextAsync(Path.Combine(_root, "scheduled-mail.json"),
+            JsonSerializer.Serialize(new[] { accepted, pending }));
+        using var queue = Queue(new Sender());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => queue.CancelByLocalMessageIdsAsync(
+        [
+            (_account.Id, accepted.LocalMessageId!),
+            (_account.Id, pending.LocalMessageId!),
+        ]));
+
+        var remaining = await queue.GetSnapshotAsync();
+        Assert.Contains(remaining, item => item.Id == accepted.Id);
+        Assert.Contains(remaining, item => item.Id == pending.Id);
+    }
+
+    [Fact]
     public async Task AcceptedOccurrenceResumesWithoutSendingAgain()
     {
         await Seed(Due(accepted: true));
@@ -211,6 +231,45 @@ public sealed class RepeatedSendingAndForwardTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => forward.ForwardAsync(new MailRule { ForwardTo = _account.Username }, original, CancellationToken.None));
         var loop = await Original(RuleForwardService.MarkerHeader + ": true");
         await forward.ForwardAsync(new MailRule { ForwardTo = "elsewhere@example.com" }, loop, CancellationToken.None);
+        Assert.Empty(await queue.GetSnapshotAsync());
+    }
+
+    [Fact]
+    public async Task ManualForwardToOwnAccountIncludesDownloadedLocalDocument()
+    {
+        using var activity = new MailActivityPolicyService(_profile); activity.SetOffline();
+        using var queue = Queue(new Sender(), activity);
+        using var mail = new LocalMailService(_store, _accounts);
+        var original = await Original();
+        await _store.AddRuleDownloadedDocumentAsync(original, "document-link", "downloaded.pdf", [4, 5, 6], CancellationToken.None);
+        var forward = new RuleForwardService(mail, _accounts, queue, _store);
+        var rule = new MailRule { ForwardTo = _account.Username, Action = RuleAction.Forward };
+
+        await forward.ForwardAsync(rule, original, automaticOnly: false, CancellationToken.None);
+
+        var item = Assert.Single(await queue.GetSnapshotAsync());
+        Assert.Equal(_account.Username, item.Message.To);
+        Assert.Equal(2, item.Message.Attachments.Count);
+        OutgoingAttachmentValidator.ValidateAndLoad(item.Message);
+        Assert.Contains(item.Message.Attachments, a => a.FileName == "downloaded.pdf" &&
+            a.Content is { Length: 3 } && a.Content[0] == 4);
+    }
+
+    [Fact]
+    public async Task MissingDownloadedDocumentStopsForwardBeforeItIsQueued()
+    {
+        using var activity = new MailActivityPolicyService(_profile); activity.SetOffline();
+        using var queue = Queue(new Sender(), activity);
+        using var mail = new LocalMailService(_store, _accounts);
+        var original = await Original();
+        await _store.AddRuleDownloadedDocumentAsync(original, "document-link", "downloaded.pdf", [4, 5, 6], CancellationToken.None);
+        var cached = (await _store.LoadDetailAsync(original.AccountId, original.FolderName, original.MessageId))!;
+        var path = Assert.Single(cached.Attachments, a => a.DownloadedLinkKey == "document-link").PartSpecifier!;
+        File.Delete(path);
+
+        var forward = new RuleForwardService(mail, _accounts, queue, _store);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => forward.ForwardAsync(
+            new MailRule { ForwardTo = "destination@example.com" }, original, automaticOnly: false, CancellationToken.None));
         Assert.Empty(await queue.GetSnapshotAsync());
     }
 

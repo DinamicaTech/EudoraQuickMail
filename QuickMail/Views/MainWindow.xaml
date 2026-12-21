@@ -24,6 +24,7 @@
         <local:BoolToGridLengthConverter        x:Key="BoolToGridLengthConverter"/>
         <local:StringToVisibilityConverter      x:Key="StringToVisibilityConverter"/>
         <local:StringToBrushConverter           x:Key="StringToBrushConverter"/>
+        <local:FlagRowTintConverter              x:Key="FlagRowTintConverter"/>
         <local:CalendarAccountColorConverter    x:Key="CalendarAccountColorConverter"/>
 
         <!-- ── Shared context menus ── -->
@@ -761,6 +762,9 @@
                 <MenuItem Header="_Watched Conversations…"
                           Click="MenuWatchedConversations_Click"
                           AutomationProperties.Name="Watched Conversations"/>
+                <MenuItem Header="New-mail pop-up exclusions…"
+                          Click="MenuManageNewMailPopups_Click"
+                          AutomationProperties.Name="Manage new-mail pop-up exclusions"/>
                 <MenuItem Header="_Analyze Folder…"
                           Click="MenuAnalyzeFolder_Click"
                           AutomationProperties.Name="Analyze Folder"/>
@@ -777,6 +781,10 @@
                               IsCheckable="True" Click="PrivateWebAccessEnabled_Click"/>
                     <MenuItem Header="Copy local web address" Click="PrivateWebAccessCopyAddress_Click"/>
                     <MenuItem Header="Copy access code" Click="PrivateWebAccessCopyCode_Click"/>
+                    <Separator/>
+                    <MenuItem Header="Copy local MCP address (read-only)" Click="PrivateWebAccessCopyMcpAddress_Click"/>
+                    <MenuItem Header="Copy MCP read token" Click="PrivateWebAccessCopyMcpToken_Click"/>
+                    <MenuItem Header="Rotate MCP read token…" Click="PrivateWebAccessRotateMcpToken_Click"/>
                 </MenuItem>
                 <Separator/>
                 <MenuItem Header="Recalculate _Folder Counts"
@@ -1934,6 +1942,10 @@
                                                 </DataTrigger>
                                                 <DataTrigger Binding="{Binding IsOutgoing}" Value="True">
                                                     <Setter TargetName="rowBg" Property="Background" Value="#FCF7FF"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding FlagColorEntireRow}" Value="True">
+                                                    <Setter TargetName="rowBg" Property="Background"
+                                                            Value="{Binding FlagRowTintHex, Converter={StaticResource FlagRowTintConverter}}"/>
                                                 </DataTrigger>
                                                 <Trigger Property="IsMouseOver" Value="True">
                                                     <Setter TargetName="rowBg" Property="Background" Value="{DynamicResource Theme.AccentSubtle}"/>

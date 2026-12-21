@@ -23,3 +23,11 @@ public interface IOutgoingMailQueue
     /// </summary>
     Task<ComposeModel?> UndoSendAsync(Guid id, CancellationToken ct = default);
 }
+
+/// <summary>Atomically cancels scheduled local-message identities before their visible copies are deleted.</summary>
+public interface IScheduledMailCancellation
+{
+    Task<int> CancelByLocalMessageIdsAsync(
+        IReadOnlyCollection<(Guid AccountId, string LocalMessageId)> messages,
+        CancellationToken ct = default);
+}

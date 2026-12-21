@@ -60,6 +60,83 @@
     };
     window.quickmailCaptureSnapshot = requestId => { void emitContent(requestId); };
 
+    // Keep offsets in the exact text submitted to LanguageTool. Text-node ranges let
+    // individual corrections preserve the surrounding HTML instead of replacing the body.
+    const proofreadingSnapshot = () => {
+      const body = quickMailEditor.getBody();
+      const chunks = [], segments = [];
+      let length = 0;
+      const append = (value, node = null) => {
+        if (!value) return;
+        if (node) segments.push({ node, start: length, end: length + value.length });
+        chunks.push(value); length += value.length;
+      };
+      const newline = () => { if (length && !chunks.at(-1)?.endsWith('\n')) append('\n'); };
+      const blocks = new Set(['P','DIV','LI','H1','H2','H3','H4','H5','H6','TR','UL','OL']);
+      const visit = node => {
+        if (node.nodeType === Node.TEXT_NODE) { append(node.data, node); return; }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        if (node !== body && (node.matches('blockquote,[data-quickmail-signature],[data-quickmail-menu],[data-mce-bogus="all"],script,style') ||
+            node.contentEditable === 'false')) return;
+        if (node.tagName === 'BR') { append('\n'); return; }
+        if (blocks.has(node.tagName)) newline();
+        for (const child of node.childNodes) visit(child);
+        if (blocks.has(node.tagName)) newline();
+      };
+      visit(body);
+      return { text: chunks.join(''), segments };
+    };
+
+    window.quickmailProofreadGetText = () => proofreadingSnapshot().text;
+    window.quickmailApplyProofreadingCorrections = (expectedText, changes) => {
+      if (!quickMailEditor) return { ok: false, reason: 'The HTML editor is not ready.' };
+      const snapshot = proofreadingSnapshot();
+      if (snapshot.text !== expectedText)
+        return { ok: false, reason: 'The message changed after review. Review it again before applying corrections.' };
+      const ordered = [...changes].sort((a, b) => b.offset - a.offset);
+      let nextStart = snapshot.text.length + 1;
+      const edits = [];
+      // Formatting (and the spelling overlay) can split one word across several
+      // text nodes. A DOM Range can edit that span while preserving surrounding
+      // markup. Never allow the range to consume an image, break or block element.
+      const inlineTags = new Set(['A','B','BIG','CODE','EM','FONT','I','MARK','S',
+        'SMALL','SPAN','STRIKE','STRONG','SUB','SUP','U']);
+      for (const change of ordered) {
+        const { offset, length, replacement } = change;
+        if (!Number.isInteger(offset) || !Number.isInteger(length) || length < 0 ||
+            typeof replacement !== 'string' || offset < 0 ||
+            offset + length > snapshot.text.length || offset + length > nextStart)
+          return { ok: false, reason: 'Corrections overlap or have invalid positions. Review the text again.' };
+        const first = snapshot.segments.find(item => offset >= item.start &&
+          (offset < item.end || (length === 0 && offset === item.end)));
+        const end = offset + length;
+        const last = length === 0 ? first : snapshot.segments.find(item =>
+          end > item.start && end <= item.end);
+        if (!first || !last)
+          return { ok: false, reason: 'A correction crosses a paragraph or line break. Edit that passage manually.' };
+        const range = quickMailEditor.getBody().ownerDocument.createRange();
+        range.setStart(first.node, offset - first.start);
+        range.setEnd(last.node, end - last.start);
+        const fragment = range.cloneContents();
+        const safeMarkup = [...fragment.querySelectorAll('*')].every(element =>
+          inlineTags.has(element.tagName) && element.contentEditable !== 'false' &&
+          !element.hasAttribute('data-quickmail-menu'));
+        if (!safeMarkup || range.toString() !== snapshot.text.slice(offset, end))
+          return { ok: false, reason: 'A correction crosses a paragraph or non-text content. Edit that passage manually.' };
+        edits.push({ range, replacement });
+        nextStart = offset;
+      }
+      quickMailEditor.undoManager.transact(() => {
+        for (const edit of edits) {
+          edit.range.deleteContents();
+          edit.range.insertNode(quickMailEditor.getBody().ownerDocument.createTextNode(edit.replacement));
+        }
+      });
+      quickMailEditor.nodeChanged();
+      void emitContent();
+      return { ok: true, applied: edits.length };
+    };
+
     const requestCatalanProofing = () => {
       if (!quickMailEditor || quickMailLanguage !== 'ca-ES') return;
       clearTimeout(quickMailSpellTimer);
@@ -309,7 +386,7 @@
         promotion: false,
         plugins: 'lists advlist autolink link image table code searchreplace emoticons ' +
           'charmap fullscreen preview wordcount visualblocks',
-        toolbar: 'undo redo | blocks fontfamily fontsize | ' +
+        toolbar: 'undo redo | quickmailproofread | blocks fontfamily fontsize | ' +
           'bold italic underline strikethrough forecolor backcolor | ' +
           'alignleft aligncenter alignright alignjustify | outdent indent blockquote | ' +
           'bullist numlist | link image table emoticons charmap hr | ' +
@@ -333,6 +410,10 @@
         content_style: contentCss + '\nbody{padding:10px;box-sizing:border-box}',
         setup: editor => {
           quickMailEditor = editor;
+          editor.ui.registry.addButton('quickmailproofread', {
+            text: 'Review text', tooltip: 'Review spelling, grammar and style',
+            onAction: () => chrome.webview.postMessage(JSON.stringify({ type: 'proofread-request' }))
+          });
           editor.on('init', () => {
             editor.setContent(parsed.body.innerHTML || source);
             editor.getBody().lang = quickMailLanguage;

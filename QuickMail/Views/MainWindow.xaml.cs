@@ -110,6 +110,26 @@ public class StringToBrushConverter : IValueConverter
         throw new NotSupportedException();
 }
 
+/// <summary>Suppresses decorative row tints in Windows High Contrast mode.</summary>
+public class FlagRowTintConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (SystemParameters.HighContrast || value is not string hex)
+            return System.Windows.Media.Brushes.Transparent;
+        try
+        {
+            var color = (System.Windows.Media.Color)
+                System.Windows.Media.ColorConverter.ConvertFromString(hex);
+            return new System.Windows.Media.SolidColorBrush(color);
+        }
+        catch { return System.Windows.Media.Brushes.Transparent; }
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 /// <summary>Maps a calendar event's persistent account id to its stable display colour.</summary>
 public class CalendarAccountColorConverter : IValueConverter
 {
@@ -305,6 +325,7 @@ public partial class MainWindow : Window
         _ruleService = ruleService;
         _templateService = templateService;
         _outgoingQueue = outgoingQueue;
+        _vm.ScheduledCancellation = outgoingQueue as IScheduledMailCancellation;
         _recipientValidationService = recipientValidationService;
         _featureGate = featureGate;
         _flagService = flagService;
@@ -3773,7 +3794,7 @@ public partial class MainWindow : Window
 
         if (createAndApplyFilter)
         {
-            await CreateDomainRuleAndApplyToSourceFolderAsync(messages[0], destination);
+            await CreateQuickMoveRuleAndApplyToSourceFolderAsync(messages[0], destination);
             return;
         }
 
@@ -3796,7 +3817,7 @@ public partial class MainWindow : Window
         TargetFolder = _vm.RuleTargetPath(destination),
     };
 
-    private async Task CreateDomainRuleAndApplyToSourceFolderAsync(
+    private async Task CreateQuickMoveRuleAndApplyToSourceFolderAsync(
         MailMessageSummary sourceMessage, MailFolderModel destination)
     {
         var continuation = CaptureMessageListContinuation([sourceMessage]);
@@ -3805,18 +3826,18 @@ public partial class MainWindow : Window
         var perf = $"id={operationId}; source={sourceMessage.FolderName}; destination={_vm.RuleTargetPath(destination)}";
         PerformanceLogService.Marker("Rules: quick filter BEGIN", perf);
         await _vm.EnsureSenderAddressAsync(sourceMessage);
-        var domain = DomainCriterion(sourceMessage.From);
-        if (string.IsNullOrWhiteSpace(domain))
+        var criterion = QuickMoveRuleSenderCriterion.From(sourceMessage.From);
+        if (string.IsNullOrWhiteSpace(criterion))
         {
-            Report("A domain could not be extracted from the sender, so the filter was not created.");
+            Report("A sender address could not be extracted, so the filter was not created.");
             PerformanceLogService.Record("Rules: quick filter END",
-                Stopwatch.GetElapsedTime(started), perf + "; result=no-domain");
+                Stopwatch.GetElapsedTime(started), perf + "; result=no-sender");
             return;
         }
 
         var rule = CreateMoveRuleTemplate(sourceMessage, destination);
-        rule.Name = $"Rule for {domain}";
-        rule.FromContains = domain;
+        rule.Name = $"Rule for {criterion}";
+        rule.FromContains = criterion;
         rule.IsEnabled = true;
         rule.AccountId = null;
 
@@ -3825,7 +3846,7 @@ public partial class MainWindow : Window
 
         _vm.IsBusy = true;
         _vm.IsStatusHighlighted = true;
-        _vm.StatusText = $"Applying {(created ? "new" : "updated")} filter {domain} to {sourceMessage.FolderName}…";
+        _vm.StatusText = $"Applying {(created ? "new" : "updated")} filter {criterion} to {sourceMessage.FolderName}…";
         try
         {
             var loadStarted = Stopwatch.GetTimestamp();
@@ -3857,19 +3878,6 @@ public partial class MainWindow : Window
             _vm.IsBusy = false;
             _vm.IsStatusHighlighted = false;
         }
-    }
-
-    private static string DomainCriterion(string? from)
-    {
-        var value = MainViewModel.SenderMailbox(from);
-        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
-        var at = value.LastIndexOf('@');
-        if (at < 0 || at + 1 >= value.Length) return string.Empty;
-        var domain = value[(at + 1)..]
-            .TrimStart()
-            .Split([' ', '\t', '\r', '\n', '>', '<', ',', ';'], StringSplitOptions.RemoveEmptyEntries)
-            .FirstOrDefault();
-        return string.IsNullOrWhiteSpace(domain) ? string.Empty : "@" + domain;
     }
 
     private static string SuggestedDomainFolder(string? from)
@@ -7215,7 +7223,14 @@ public partial class MainWindow : Window
                 {
                     await _vm.RefreshFolderListAsync(accountId);
                     if (_vm.SelectedFolder?.Kind is SpecialFolderKind.Drafts or SpecialFolderKind.Scheduled)
-                        await _vm.SelectFolderCommand.ExecuteAsync(_vm.SelectedFolder);
+                    {
+                        // Auto-save must not navigate away from the editor (or another tab).
+                        // Refresh the rows when the user returns to this folder instead.
+                        if (_vm.ActiveTab is MessageListTabViewModel)
+                            await _vm.SelectFolderCommand.ExecuteAsync(_vm.SelectedFolder);
+                        else
+                            _pendingComposeFolderRefresh = _vm.SelectedFolder;
+                    }
                 });
             composeVm.SentMailChanged += accountId =>
                 Dispatcher.InvokeAsync(() => _vm.RefreshSentAfterSendAsync(accountId));
@@ -7476,6 +7491,7 @@ public partial class MainWindow : Window
 
     private readonly Dictionary<TabSessionViewModel, (MailMessageSummary? Anchor, double Offset,
         List<MailMessageSummary> Selection)> _listTabViewports = new();
+    private MailFolderModel? _pendingComposeFolderRefresh;
 
     private void SaveListTabViewport(TabSessionViewModel tab)
     {
@@ -7502,6 +7518,15 @@ public partial class MainWindow : Window
         {
             _vm.IsMessageOpen = false;
             return;
+        }
+
+        if (tab is MessageListTabViewModel listTabToRefresh &&
+            _pendingComposeFolderRefresh is { } pendingFolder &&
+            listTabToRefresh.Folder is { } listFolder && FolderMatches(pendingFolder, listFolder))
+        {
+            _pendingComposeFolderRefresh = null;
+            await _vm.SelectFolderCommand.ExecuteAsync(listFolder);
+            if (version != _tabChangedVersion || _vm.ActiveTab != tab) return;
         }
 
         if (_vm.HasRestoredListTab)
@@ -9646,16 +9671,18 @@ public partial class MainWindow : Window
 
         try
         {
-            if (!await localStore.NeedsInitialAttachmentIndexAsync()) return;
+            var initial = await localStore.NeedsInitialAttachmentIndexAsync();
+            if (!initial && !await localStore.HasUnindexedAttachmentsAsync()) return;
 
             _vm.IsStatusHighlighted = true;
             _vm.StatusText = "Preparing the attachment content search index…";
-            MessageBox.Show(this,
-                "Messages with attachments were found, but the attachment content search index has not been built yet. " +
-                "Eudora QuickMail will build it in the background. AC: searches may be incomplete until indexing finishes; progress is shown in the status bar.",
-                "Building attachment search index",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            if (initial)
+                MessageBox.Show(this,
+                    "Messages with attachments were found, but the attachment content search index has not been built yet. " +
+                    "Eudora QuickMail will build it in the background. AC: searches may be incomplete until indexing finishes; progress is shown in the status bar.",
+                    "Building attachment search index",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
 
             var indexer = new AttachmentIndexingService(localStore, _configService);
             indexer.Progress += (current, total, name) => Dispatcher.BeginInvoke(() =>
@@ -9968,6 +9995,48 @@ public partial class MainWindow : Window
             }
         }
 
+        async Task<MailMessageDetail?> FindDocumentSample(MailRule rule)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            async Task<MailMessageDetail?> TryCandidate(MailMessageSummary candidate)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var detail = await _localStore.LoadDetailAsync(
+                    candidate.AccountId, candidate.FolderName, candidate.MessageId);
+                if (detail is null || string.IsNullOrWhiteSpace(detail.HtmlBody))
+                {
+                    detail = await _imap.PrefetchMessageDetailAsync(
+                        candidate.AccountId, candidate.FolderName, candidate.MessageId, timeout.Token);
+                    if (!detail.BodyFetchFailed) await _localStore.UpsertDetailAsync(detail);
+                }
+                var body = string.IsNullOrWhiteSpace(detail.PlainTextBody) ? detail.HtmlBody : detail.PlainTextBody;
+                return _ruleService is RuleService rules && rules.IsMatch(rule, candidate, body) &&
+                    RuleDocumentDownloadService.ExtractLinks(detail.HtmlBody).Count > 0 ? detail : null;
+            }
+
+            foreach (var selected in selectedMessages.OrderByDescending(message => message.Date))
+            {
+                var sample = await TryCandidate(selected);
+                if (sample is not null) return sample;
+            }
+            const int pageSize = 500;
+            for (var offset = 0; ; offset += pageSize)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var page = await _localStore.LoadRecentSummariesAsync(pageSize, offset);
+                if (page.Count == 0) return null;
+                var matches = _ruleService is RuleService rules
+                    ? await rules.PreviewMatchesAsync(rule, page, timeout.Token)
+                    : _ruleService.TestRule(rule, page);
+                foreach (var match in matches)
+                {
+                    var sample = await TryCandidate(match);
+                    if (sample is not null) return sample;
+                }
+                if (page.Count < pageSize) return null;
+            }
+        }
+
         Window dialog;
         UnifiedRulesWindow? unifiedWindow = null;
         if (!forceClientEditor && _serverRuleService != null
@@ -10013,6 +10082,7 @@ public partial class MainWindow : Window
             rulesVm.RunOnExistingRequested += RunClientRulesOnExisting;
             rulesVm.ApplyToCurrentFolderRequested += ApplySelectedRuleToCurrentFolder;
             rulesVm.PreviewRuleRequested += PreviewSelectedRule;
+            rulesVm.FindDocumentSampleRequested += FindDocumentSample;
             dialog = new RulesManagerWindow(rulesVm, accounts, _vm.CachedFolders,
                 (accountId, parentFullName, name) =>
                     _vm.CreateFolderReturningFoldersAsync(accountId, parentFullName, name),

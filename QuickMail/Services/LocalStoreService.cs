@@ -1768,6 +1768,20 @@ public partial class LocalStoreService : ILocalStoreService, ILocalMailboxStore
         return await ReadSummariesAsync(cmd);
     }
 
+    public async Task<List<MailMessageSummary>> LoadRecentSummariesAsync(int limit, int offset = 0)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            "SELECT unique_id, account_id, folder_name, from_disp, to_addr, subject, date_ticks, is_read, preview_text, is_replied, is_forwarded, has_attachments, is_mailing_list, flag_id, internet_message_id, message_direction, notes " +
+            "FROM MessageSummary WHERE message_direction IN (0,1) AND date_ticks <= $now " +
+            "ORDER BY date_ticks DESC LIMIT $limit OFFSET $offset;";
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.Ticks);
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
+        cmd.Parameters.AddWithValue("$offset", Math.Max(0, offset));
+        return await ReadSummariesAsync(cmd);
+    }
+
     public async Task<List<MailMessageSummary>> LoadAllSummariesAsync(Guid accountId)
     {
         await using var conn = await OpenAsync();
@@ -2823,6 +2837,7 @@ public partial class LocalStoreService : ILocalStoreService, ILocalMailboxStore
 
     public async Task UpsertDetailAsync(MailMessageDetail detail)
     {
+        await PreserveRuleDownloadedDocumentsAsync(detail);
         var inline = detail.Attachments.Where(a => a.IsInline && a.Content != null &&
             !Path.IsPathFullyQualified(a.PartSpecifier ?? "")).ToList();
         if (inline.Count > 0)
@@ -2830,7 +2845,7 @@ public partial class LocalStoreService : ILocalStoreService, ILocalMailboxStore
         if (string.IsNullOrWhiteSpace(detail.Bcc))
             detail.Bcc = ExtractHeaderValue(detail.RawHeaders, "Bcc");
         var attJson = detail.Attachments.Count > 0
-            ? JsonSerializer.Serialize(detail.Attachments.Select(a => new { a.FileName, a.ContentType, a.FileSize, a.PartSpecifier, a.ContentId, a.IsInline }))
+            ? JsonSerializer.Serialize(detail.Attachments.Select(a => new { a.FileName, a.ContentType, a.FileSize, a.PartSpecifier, a.ContentId, a.IsInline, a.DownloadedLinkKey }))
             : null;
 
         await using var conn = await OpenAsync();
@@ -2951,6 +2966,7 @@ public partial class LocalStoreService : ILocalStoreService, ILocalMailboxStore
                         PartSpecifier = m.PartSpecifier,
                         ContentId     = m.ContentId,
                         IsInline      = m.IsInline,
+                        DownloadedLinkKey = m.DownloadedLinkKey,
                     }).ToList();
             }
             catch { /* corrupt json — ignore */ }
@@ -3230,7 +3246,8 @@ public partial class LocalStoreService : ILocalStoreService, ILocalMailboxStore
         long    FileSize,
         string? PartSpecifier,
         string? ContentId = null,
-        bool IsInline = false);
+        bool IsInline = false,
+        string? DownloadedLinkKey = null);
 
     // ── Calendar events ──────────────────────────────────────────────────────────
 

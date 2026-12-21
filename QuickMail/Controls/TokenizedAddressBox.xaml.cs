@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using MimeKit;
+using QuickMail.Helpers;
 using QuickMail.Models;
 using QuickMail.Services;
 using QuickMail.Views;
@@ -80,9 +81,12 @@ public partial class TokenizedAddressBox : UserControl
 
     /// <summary>
     /// Performs either the quiet syntax/DNS classification (<c>false</c>) or the explicit SMTP
-    /// probe requested by clicking a yellow chip (<c>true</c>).
+    /// probe requested from a recipient's context menu (<c>true</c>).
     /// </summary>
     public Func<string, bool, Task<RecipientValidationResult>>? ValidateAddressRequested { get; set; }
+
+    // Allows the click-to-edit interaction to be exercised without opening a modal window in tests.
+    internal Func<string, string?>? EditAddressPromptOverride { get; set; }
 
     public TokenizedAddressBox()
     {
@@ -179,6 +183,20 @@ public partial class TokenizedAddressBox : UserControl
         RefreshChipButton(index);
         UpdateAddressText();
         if (!isInvalid) QueueValidation(_chips[index]);
+    }
+
+    /// <summary>Replaces one recipient without disturbing the other chips or typed input.</summary>
+    internal bool TryUpdateChipAddress(int index, string value)
+    {
+        if (index < 0 || index >= _chips.Count ||
+            !EmailAddressValidator.TryNormalize(value, out var address)) return false;
+
+        var chip = _chips[index];
+        if (string.Equals(chip.EmailAddress, address, StringComparison.Ordinal)) return true;
+        var displayName = string.Equals(chip.EmailAddress, address, StringComparison.OrdinalIgnoreCase)
+            ? chip.DisplayName : string.Empty;
+        UpdateChip(index, displayName, address, isInvalid: false);
+        return true;
     }
 
     // ── Parsing ───────────────────────────────────────────────────────────────
@@ -316,16 +334,44 @@ public partial class TokenizedAddressBox : UserControl
         // Accessible name is the full address; prefix "Unrecognized:" when validation fails
         // so screen readers convey the error state without relying on colour alone.
         AutomationProperties.SetName(btn, ChipAccessibleName(chip));
-        btn.Click += async (_, _) =>
+        btn.Click += (_, _) =>
         {
             ClearChipSelection();
             btn.Focus();
-            if (chip.ValidationState == RecipientValidationState.Indeterminate && chip.CanProbe)
-                await ValidateChipAsync(chip, smtpProbe: true);
+            EditChipAddress(chip);
         };
         btn.PreviewKeyDown += ChipButton_PreviewKeyDown;
         btn.ContextMenu = CreateChipContextMenu(chip, btn);
         return btn;
+    }
+
+    private void EditChipAddress(AddressChipModel chip)
+    {
+        var index = _chips.IndexOf(chip);
+        if (index < 0) return;
+        var owner = Window.GetWindow(this);
+        var initialValue = chip.EmailAddress;
+        while (true)
+        {
+            string? edited;
+            if (EditAddressPromptOverride is { } promptOverride)
+                edited = promptOverride(initialValue);
+            else
+            {
+                var prompt = new TextPromptWindow("Edit recipient", "Email address:", initialValue);
+                if (owner is not null) prompt.Owner = owner;
+                edited = prompt.ShowDialog() == true ? prompt.Value : null;
+            }
+            if (edited is null || TryUpdateChipAddress(index, edited)) return;
+
+            if (owner is not null)
+                MessageBox.Show(owner, "Enter one valid email address.", "Edit recipient",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            else
+                MessageBox.Show("Enter one valid email address.", "Edit recipient",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            initialValue = edited;
+        }
     }
 
     private void RefreshChipButton(int index)
@@ -389,7 +435,7 @@ public partial class TokenizedAddressBox : UserControl
         {
             LogService.Log("Validate compose recipient", ex);
             result = new(RecipientValidationState.Indeterminate,
-                "The recipient could not be checked. Click to retry.", CanProbe: true);
+                "The recipient could not be checked. Use Check recipient in the context menu to retry.", CanProbe: true);
         }
 
         var index = _chips.IndexOf(chip);
@@ -471,6 +517,10 @@ public partial class TokenizedAddressBox : UserControl
         var copy = new MenuItem { Header = "Copy _Address" };
         copy.Click += (_, _) => Clipboard.SetText(chip.FullAddress);
 
+        var check = new MenuItem { Header = "_Check recipient (SMTP)",
+            IsEnabled = chip.ValidationState == RecipientValidationState.Indeterminate && chip.CanProbe };
+        check.Click += async (_, _) => await ValidateChipAsync(chip, smtpProbe: true);
+
         var addToBook = new MenuItem { Header = "Add to Address _Book" };
         addToBook.Click += async (_, _) =>
         {
@@ -482,6 +532,7 @@ public partial class TokenizedAddressBox : UserControl
         remove.Click += (_, _) => RemoveChipAt((int)btn.Tag);
 
         menu.Items.Add(copy);
+        menu.Items.Add(check);
         menu.Items.Add(addToBook);
         menu.Items.Add(new Separator());
         menu.Items.Add(remove);

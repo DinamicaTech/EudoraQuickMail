@@ -793,6 +793,10 @@ Press **F8** to open a rendered preview in a separate window. The preview is ful
 
 ### Check Spelling (Full Dialog)
 
+For grammar and style as well as spelling, choose **Tools → Review text**. The HTML editor also has a **Review text** toolbar button; Plain Text and Markdown show it beside the compose-mode selector. If the message language is unset, QuickMail asks you to choose Spanish, Catalan or English first. The review covers the subject and body text; attachments are never sent. The results window lists each issue with its category, explanation, surrounding text and suggested replacements. Its preview underlines issues in different colors, while the written category remains available without color. Select individual corrections or apply all. QuickMail leaves the message unchanged until you apply a correction; in HTML it refuses a correction that spans multiple formatting runs rather than rewriting the formatted body.
+
+Choose **Tools → Proofreading provider** to use the online LanguageTool API or a local LanguageTool installation. Online checks require confirmation each time because the subject and body text leave this computer; quoted text in the draft may be included. The public API limits a request to 20 KB, so longer messages need the local provider. The local provider keeps message text on this computer but requires its separately installed component and Java. This manual review does not replace the existing F7 spelling dialog.
+
 Press **F7** (or choose **Tools → Check Spelling**) to review the whole message in the classic spelling dialog. The check covers the message body first, then the subject line, and finishes with a confirmation that reports how many words were changed.
 
 For each word that is not in the dictionary, the Spelling window shows the word in the line where it appears, a list of suggestions, and a "Change to" box pre-filled with the top suggestion. A screen reader announces "Not in dictionary:" followed by the word, and focus lands on the suggestions list with the first suggestion selected so it is spoken automatically. Arrow through the list to hear other choices — the highlighted suggestion fills the Change to box — or type your own correction.
@@ -854,6 +858,8 @@ Press `Ctrl+K` to check every address in the To, Cc, and Bcc fields. QuickMail l
 ### Sending
 
 In **Scheduled**, select one or more messages and choose **Send immediately** from the message context menu to request background sending now. Other scheduled messages keep their dates. Repeated messages keep their original recurrence calendar for subsequent deliveries. Offline mode and backup maintenance still block sending, and a message already being sent or accepted by SMTP cannot be resent through this option.
+
+Deleting a message from **Scheduled** cancels its pending send. For a **Repetition:** message, it also ends the entire series, so no later occurrence is created. The local scheduled copy is removed rather than moved to Trash. A message already being sent or accepted by the server cannot be cancelled; EQM leaves it visible and reports why.
 
 | Shortcut | Action |
 |----------|--------|

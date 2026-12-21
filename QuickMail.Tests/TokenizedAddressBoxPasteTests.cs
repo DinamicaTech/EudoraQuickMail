@@ -77,7 +77,7 @@ public class TokenizedAddressBoxPasteTests : WpfTestBase
     }
 
     [WpfFact]
-    public void YellowChip_ClickRunsExplicitProbeAndTurnsGreen()
+    public void YellowChip_ContextMenuRunsExplicitProbeAndTurnsGreen()
     {
         EnsureApplication();
         var box = new TokenizedAddressBox();
@@ -99,12 +99,52 @@ public class TokenizedAddressBoxPasteTests : WpfTestBase
         Assert.True(chip.CanProbe);
 
         var button = Assert.IsType<Button>(box.ChipPanel.Children[0]);
-        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var check = Assert.IsType<MenuItem>(button.ContextMenu!.Items[1]);
+        Assert.True(check.IsEnabled);
+        check.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         DoEvents();
 
         Assert.Equal(RecipientValidationState.Valid, chip.ValidationState);
         Assert.False(chip.CanProbe);
         Assert.Equal([false, true], calls);
+    }
+
+    [WpfFact]
+    public void ChipClick_OpensEditableAddressAndUpdatesOnlyThatRecipient()
+    {
+        EnsureApplication();
+        var box = new TokenizedAddressBox();
+        box.AddAddress("Alice", "alice@example.com");
+        box.AddAddress("Bob", "bob@example.com");
+
+        string? shownAddress = null;
+        box.EditAddressPromptOverride = current =>
+        {
+            shownAddress = current;
+            return "alice.new@example.com";
+        };
+
+        var button = Assert.IsType<Button>(box.ChipPanel.Children[0]);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        DoEvents();
+
+        Assert.Equal("alice@example.com", shownAddress);
+        Assert.Equal("alice.new@example.com", box.GetChips()[0].EmailAddress);
+        Assert.Equal(string.Empty, box.GetChips()[0].DisplayName);
+        Assert.Equal("bob@example.com", box.GetChips()[1].EmailAddress);
+        Assert.Contains("alice.new@example.com", box.AddressText);
+    }
+
+    [WpfFact]
+    public void EditingChip_InvalidAddressLeavesOriginalUntouched()
+    {
+        EnsureApplication();
+        var box = new TokenizedAddressBox();
+        box.AddAddress("Alice", "alice@example.com");
+
+        Assert.False(box.TryUpdateChipAddress(0, "not an email"));
+        Assert.Equal("alice@example.com", Assert.Single(box.GetChips()).EmailAddress);
+        Assert.Equal("Alice", Assert.Single(box.GetChips()).DisplayName);
     }
 
     private static void EnsureApplication()

@@ -136,6 +136,28 @@ public partial class LocalStoreService
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct) ?? 0) != 0;
     }
 
+    public async Task<bool> HasUnindexedAttachmentsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT EXISTS(
+                SELECT 1 FROM MessageDetail d
+                JOIN json_each(CASE WHEN json_valid(d.attachments_json) THEN d.attachments_json ELSE '[]' END) j
+                WHERE d.attachments_json IS NOT NULL
+                  AND (substr(json_extract(j.value,'$.PartSpecifier'),2,1)=':'
+                       OR substr(json_extract(j.value,'$.PartSpecifier'),1,2)=char(92,92))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM AttachmentContent ac
+                      WHERE ac.account_id=d.account_id AND ac.unique_id=d.unique_id
+                        AND ac.folder_name=d.folder_name
+                        AND ac.attachment_name=json_extract(j.value,'$.FileName')
+                  ) LIMIT 1
+            );
+            """;
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct) ?? 0) != 0;
+    }
+
     public async Task<int> RebuildMessageSearchIndexAsync(CancellationToken ct = default)
     {
         await using var conn = await OpenAsync();

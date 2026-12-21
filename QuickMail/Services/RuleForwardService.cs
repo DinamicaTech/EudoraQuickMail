@@ -6,7 +6,8 @@ using QuickMail.Models;
 
 namespace QuickMail.Services;
 
-public sealed class RuleForwardService(IMailService mail, IAccountService accounts, ScheduledSendService queue)
+public sealed class RuleForwardService(IMailService mail, IAccountService accounts, ScheduledSendService queue,
+    ILocalStoreService? localStore = null)
 {
     public const string MarkerHeader = "X-QuickMail-Rule-Forward";
 
@@ -20,16 +21,27 @@ public sealed class RuleForwardService(IMailService mail, IAccountService accoun
         return address.Address;
     }
 
-    public async Task ForwardAsync(MailRule rule, MailMessageSummary source, CancellationToken ct)
+    public Task ForwardAsync(MailRule rule, MailMessageSummary source, CancellationToken ct) =>
+        ForwardAsync(rule, source, automaticOnly: true, ct);
+
+    public async Task ForwardAsync(MailRule rule, MailMessageSummary source, bool automaticOnly, CancellationToken ct)
     {
         var target = ValidateDestination(rule.ForwardTo);
         var configured = accounts.LoadAccounts();
         var account = configured.FirstOrDefault(x => x.Id == source.AccountId && x.IsActive)
             ?? throw new InvalidOperationException("The original account is missing or inactive.");
-        if (configured.Any(x => string.Equals(x.Username, target, StringComparison.OrdinalIgnoreCase)))
+        if (automaticOnly && configured.Any(x => string.Equals(x.Username, target, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Automatic forwarding to one of your own configured accounts is blocked to prevent loops.");
         var detail = await mail.GetMessageDetailAsync(source.AccountId, source.FolderName, source.MessageId, ct);
         if (detail.BodyFetchFailed) throw new IOException("Cannot load the original message for forwarding.");
+        if (localStore is not null)
+        {
+            var cached = await localStore.LoadDetailAsync(source.AccountId, source.FolderName, source.MessageId);
+            if (cached is not null)
+                foreach (var localDocument in cached.Attachments.Where(a => a.DownloadedLinkKey is not null))
+                    if (!detail.Attachments.Any(a => a.DownloadedLinkKey == localDocument.DownloadedLinkKey))
+                        detail.Attachments.Add(localDocument);
+        }
         using var headers = new MemoryStream(Encoding.UTF8.GetBytes(detail.RawHeaders + "\r\n\r\n"));
         using var mime = MimeMessage.Load(headers, ct);
         if (mime.Headers.Contains(MarkerHeader) || mime.Headers["Auto-Submitted"]?.StartsWith("auto-replied", StringComparison.OrdinalIgnoreCase) == true)

@@ -109,6 +109,9 @@ public class MailRule
     public string? FlagId { get; set; }
     public string? CommandLine { get; set; }
     public bool AddSubjectToCommandLine { get; set; }
+    public string? DocumentLinkText { get; set; }
+    public string? DocumentLinkHost { get; set; }
+    public string? DocumentLinkPath { get; set; }
     /// <summary>Optional extra actions. Legacy rules keep their original single-action fields.</summary>
     public List<RuleActionStep> AdditionalActions { get; set; } = [];
 
@@ -118,7 +121,9 @@ public class MailRule
             AutoResponseSubject = AutoResponseSubject ?? (Action == RuleAction.Autoresponse ? "[SUBJECT]" : null),
             AutoResponseBody = AutoResponseBody ?? (Action == RuleAction.Autoresponse ? "[BODY]" : null),
             FlagId = FlagId, CommandLine = CommandLine,
-            AddSubjectToCommandLine = AddSubjectToCommandLine } }
+            AddSubjectToCommandLine = AddSubjectToCommandLine,
+            DocumentLinkText = DocumentLinkText, DocumentLinkHost = DocumentLinkHost,
+            DocumentLinkPath = DocumentLinkPath } }
         .Concat(AdditionalActions).OrderBy(a => a.IsDestination).ToList();
 
     public void SetActionSteps(IEnumerable<RuleActionStep> steps)
@@ -132,6 +137,8 @@ public class MailRule
         ReplyTemplateId = primary.ReplyTemplateId; FlagId = primary.FlagId;
         AutoResponseSubject = primary.AutoResponseSubject; AutoResponseBody = primary.AutoResponseBody;
         CommandLine = primary.CommandLine; AddSubjectToCommandLine = primary.AddSubjectToCommandLine;
+        DocumentLinkText = primary.DocumentLinkText; DocumentLinkHost = primary.DocumentLinkHost;
+        DocumentLinkPath = primary.DocumentLinkPath;
         AdditionalActions = all.Where(a => !ReferenceEquals(a, primary)).Select(a => a.Copy()).ToList();
     }
 
@@ -143,6 +150,8 @@ public class MailRule
         copy.ReplyTemplateId = step.ReplyTemplateId; copy.FlagId = step.FlagId; copy.AlsoMarkAsRead = false;
         copy.AutoResponseSubject = step.AutoResponseSubject; copy.AutoResponseBody = step.AutoResponseBody;
         copy.CommandLine = step.CommandLine; copy.AddSubjectToCommandLine = step.AddSubjectToCommandLine;
+        copy.DocumentLinkText = step.DocumentLinkText; copy.DocumentLinkHost = step.DocumentLinkHost;
+        copy.DocumentLinkPath = step.DocumentLinkPath;
         return copy;
     }
     /// <summary>Inclusive local date. Null means no expiration.</summary>
@@ -169,6 +178,7 @@ public enum RuleAction
     SetFlag,
     Execute,
     Autoresponse,
+    DownloadUrlDocument,
 }
 
 public partial class RuleActionStep : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
@@ -183,6 +193,9 @@ public partial class RuleActionStep : CommunityToolkit.Mvvm.ComponentModel.Obser
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string? _flagId;
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string? _commandLine;
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private bool _addSubjectToCommandLine;
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string? _documentLinkText;
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string? _documentLinkHost;
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string? _documentLinkPath;
     [JsonIgnore] public bool IsDestination => Action is RuleAction.MoveToFolder or RuleAction.Delete;
     [JsonIgnore] public string ForwardRecipientWarning => ForwardTo != null &&
         MimeKit.InternetAddressList.TryParse(ForwardTo.Replace(';', ','), out var addresses) && addresses.Mailboxes.Count() > 1
@@ -198,6 +211,7 @@ public partial class RuleActionStep : CommunityToolkit.Mvvm.ComponentModel.Obser
         RuleAction.MarkAsRead => "Mark as read",
         RuleAction.MarkAsUnread => "Mark as unread",
         RuleAction.Execute => "Execute command",
+        RuleAction.DownloadUrlDocument => $"Download URL document: {DocumentLinkText ?? "(choose link)"}",
         _ => Action.ToString()
     };
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
@@ -210,5 +224,7 @@ public partial class RuleActionStep : CommunityToolkit.Mvvm.ComponentModel.Obser
         ForwardTo = ForwardTo, ReplyTemplateId = ReplyTemplateId, FlagId = FlagId,
         AutoResponseSubject = AutoResponseSubject ?? (Action == RuleAction.Autoresponse ? "[SUBJECT]" : null),
         AutoResponseBody = AutoResponseBody ?? (Action == RuleAction.Autoresponse ? "[BODY]" : null),
-        CommandLine = CommandLine, AddSubjectToCommandLine = AddSubjectToCommandLine };
+        CommandLine = CommandLine, AddSubjectToCommandLine = AddSubjectToCommandLine,
+        DocumentLinkText = DocumentLinkText, DocumentLinkHost = DocumentLinkHost,
+        DocumentLinkPath = DocumentLinkPath };
 }

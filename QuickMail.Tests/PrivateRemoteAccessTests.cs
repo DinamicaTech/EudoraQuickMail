@@ -3,6 +3,9 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.IO;
+using System.Text.Json;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using QuickMail.Models;
 using QuickMail.Services;
 
@@ -131,6 +134,7 @@ public class PrivateRemoteAccessTests
         await store.UpsertSummariesAsync(
         [
             new MailMessageSummary { AccountId = sendingAccount.Id, FolderName = "INBOX", MessageId = "in-1",
+                InternetMessageId = "<invoice-123@example.com>",
                 From = "Someone <one@example.com>", Subject = "Welcome", Date = DateTimeOffset.UtcNow.AddMinutes(-1) },
             new MailMessageSummary { AccountId = sendingAccount.Id, FolderName = "Dinamica/Proveedores", MessageId = "filed-1",
                 From = "Vendor <vendor@example.com>", Subject = "Unique invoice term", Date = DateTimeOffset.UtcNow },
@@ -145,10 +149,18 @@ public class PrivateRemoteAccessTests
         await store.UpsertDetailAsync(new MailMessageDetail
         {
             AccountId = sendingAccount.Id, FolderName = "INBOX", MessageId = "in-1",
-            From = "Someone <one@example.com>", Subject = "Welcome", PlainTextBody = "Hello",
+            InternetMessageId = "<invoice-123@example.com>", From = "Someone <one@example.com>",
+            Subject = "Welcome", PlainTextBody = "Hello",
             Attachments = [new AttachmentModel { FileName = "invoice.pdf", PartSpecifier = attachmentPath,
                 FileSize = attachmentBytes.Length, ContentType = "application/pdf" }]
         });
+        var attachmentInfo = new FileInfo(attachmentPath);
+        var attachmentHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(attachmentBytes));
+        await store.SaveAttachmentHashAsync(attachmentPath, attachmentInfo.Length,
+            attachmentInfo.LastWriteTimeUtc.Ticks, attachmentHash);
+        await store.ReplaceAttachmentIndexAsync(new AttachmentIndexCandidate(sendingAccount.Id,
+            "in-1", "INBOX", "invoice.pdf", attachmentPath, attachmentBytes.Length), attachmentHash,
+            [new ExtractedAttachmentText("", "indexed", "Special invoice token zephyrledger")]);
         await using var service = new PrivateRemoteAccessService(profile, credentials,
             accounts, store, new LocalMailService(store), queue,
             activity, new ConfigService(profile), port);
@@ -159,6 +171,130 @@ public class PrivateRemoteAccessTests
             Assert.False(service.IsConfiguredEnabled);
             await service.StartAsync();
             Assert.True(service.IsRunning);
+            using (var unauthenticatedMcp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") })
+                Assert.Equal(HttpStatusCode.Unauthorized,
+                    (await unauthenticatedMcp.PostAsync("mcp", JsonContent.Create(new { }))).StatusCode);
+            var mcpToken = service.GetMcpReadToken();
+            Assert.NotEqual(service.GetAccessCode(), mcpToken);
+            using (var webCodeRequest = new HttpRequestMessage(HttpMethod.Post,
+                $"http://127.0.0.1:{port}/mcp") { Content = JsonContent.Create(new { }) })
+            using (var authClient = new HttpClient())
+            {
+                webCodeRequest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", service.GetAccessCode());
+                Assert.Equal(HttpStatusCode.Unauthorized,
+                    (await authClient.SendAsync(webCodeRequest)).StatusCode);
+                using var browserRequest = new HttpRequestMessage(HttpMethod.Post,
+                    $"http://127.0.0.1:{port}/mcp") { Content = JsonContent.Create(new { }) };
+                browserRequest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", mcpToken);
+                browserRequest.Headers.Add("Origin", "https://untrusted.example");
+                Assert.Equal(HttpStatusCode.Unauthorized,
+                    (await authClient.SendAsync(browserRequest)).StatusCode);
+            }
+            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = new Uri($"http://127.0.0.1:{port}/mcp"),
+                TransportMode = HttpTransportMode.StreamableHttp,
+                AdditionalHeaders = new Dictionary<string, string>
+                {
+                    ["Authorization"] = "Bearer " + mcpToken
+                }
+            });
+            await using (var mcp = await McpClient.CreateAsync(transport))
+            {
+                var toolNames = (await mcp.ListToolsAsync()).Select(tool => tool.Name).ToArray();
+                Assert.Contains("search_messages", toolNames);
+                Assert.Contains("get_message", toolNames);
+                Assert.DoesNotContain("send_message", toolNames);
+                var firstPage = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["limit"] = 1 });
+                using var firstJson = JsonDocument.Parse(Assert.Single(firstPage.Content.OfType<TextContentBlock>()).Text);
+                Assert.True(firstJson.RootElement.GetProperty("hasMore").GetBoolean());
+                Assert.Equal(1, firstJson.RootElement.GetProperty("messages").GetArrayLength());
+                Assert.False(firstJson.RootElement.TryGetProperty("total", out _));
+                var secondPage = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["limit"] = 1, ["offset"] = 1 });
+                using var secondJson = JsonDocument.Parse(Assert.Single(secondPage.Content.OfType<TextContentBlock>()).Text);
+                Assert.Equal("in-1", secondJson.RootElement.GetProperty("messages")[0].GetProperty("id").GetString());
+                Assert.Equal("<invoice-123@example.com>", secondJson.RootElement.GetProperty("messages")[0]
+                    .GetProperty("messageId").GetString());
+                var attachmentRow = secondJson.RootElement.GetProperty("messages")[0]
+                    .GetProperty("attachments")[0];
+                Assert.Equal("invoice.pdf", attachmentRow.GetProperty("name").GetString());
+                Assert.Equal(attachmentHash, attachmentRow.GetProperty("sha256").GetString());
+                Assert.Equal(0, attachmentRow.GetProperty("attachmentId").GetInt32());
+                var searched = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["query"] = "invoice" });
+                using var searchedJson = JsonDocument.Parse(Assert.Single(searched.Content.OfType<TextContentBlock>()).Text);
+                Assert.Equal("filed-1", searchedJson.RootElement.GetProperty("messages")[0].GetProperty("id").GetString());
+                Assert.False(searchedJson.RootElement.GetProperty("hasMore").GetBoolean());
+                var indexedSearch = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["query"] = "zephyrledger" });
+                using var indexedJson = JsonDocument.Parse(Assert.Single(indexedSearch.Content.OfType<TextContentBlock>()).Text);
+                Assert.Equal("in-1", indexedJson.RootElement.GetProperty("messages")[0].GetProperty("id").GetString());
+                var filtered = await mcp.CallToolAsync("search_messages", new Dictionary<string, object?>
+                {
+                    ["accountId"] = sendingAccount.Id.ToString(), ["folder"] = "INBOX",
+                    ["hasAttachments"] = true, ["attachmentExtension"] = "pdf",
+                    ["dateFrom"] = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd"),
+                    ["dateTo"] = DateTime.Now.AddDays(1).ToString("yyyy-MM-dd")
+                });
+                using var filteredJson = JsonDocument.Parse(Assert.Single(filtered.Content.OfType<TextContentBlock>()).Text);
+                Assert.Single(filteredJson.RootElement.GetProperty("messages").EnumerateArray());
+                Assert.Equal("in-1", filteredJson.RootElement.GetProperty("messages")[0].GetProperty("id").GetString());
+                var badFilter = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["dateFrom"] = "last Tuesday" });
+                Assert.True(badFilter.IsError);
+                var badLimit = await mcp.CallToolAsync("search_messages",
+                    new Dictionary<string, object?> { ["limit"] = 101 });
+                Assert.True(badLimit.IsError);
+                Assert.Contains("limit must be between 1 and 100",
+                    Assert.Single(badLimit.Content.OfType<TextContentBlock>()).Text);
+                var attachmentResult = await mcp.CallToolAsync("get_attachment", new Dictionary<string, object?>
+                {
+                    ["accountId"] = sendingAccount.Id.ToString(), ["folder"] = "INBOX",
+                    ["id"] = "in-1", ["attachmentId"] = 0
+                });
+                using var attachmentJson = JsonDocument.Parse(Assert.Single(attachmentResult.Content.OfType<TextContentBlock>()).Text);
+                Assert.Equal(attachmentHash, attachmentJson.RootElement.GetProperty("sha256").GetString());
+                Assert.Equal(Convert.ToBase64String(attachmentBytes), attachmentJson.RootElement.GetProperty("contentBase64").GetString());
+                var invalidAttachment = await mcp.CallToolAsync("get_attachment", new Dictionary<string, object?>
+                {
+                    ["accountId"] = sendingAccount.Id.ToString(), ["folder"] = "INBOX",
+                    ["id"] = "in-1", ["attachmentId"] = 99
+                });
+                Assert.True(invalidAttachment.IsError);
+                var extracted = await mcp.CallToolAsync("get_attachment_text", new Dictionary<string, object?>
+                {
+                    ["accountId"] = sendingAccount.Id.ToString(), ["folder"] = "INBOX",
+                    ["id"] = "in-1", ["attachmentId"] = 0
+                });
+                using var extractedJson = JsonDocument.Parse(Assert.Single(extracted.Content.OfType<TextContentBlock>()).Text);
+                Assert.Contains("zephyrledger", extractedJson.RootElement.GetProperty("entries")[0]
+                    .GetProperty("text").GetString());
+                var message = await mcp.CallToolAsync("get_message", new Dictionary<string, object?>
+                {
+                    ["accountId"] = sendingAccount.Id.ToString(), ["folder"] = "INBOX", ["id"] = "in-1"
+                });
+                using var messageJson = JsonDocument.Parse(Assert.Single(message.Content.OfType<TextContentBlock>()).Text);
+                Assert.Equal("Hello", messageJson.RootElement.GetProperty("body").GetString());
+                Assert.False((await store.LoadDetailAsync(sendingAccount.Id, "INBOX", "in-1"))!.IsRead);
+                Assert.Empty(remoteReads);
+            }
+            var replacementMcpToken = service.RotateMcpReadToken();
+            Assert.NotEqual(mcpToken, replacementMcpToken);
+            using (var oldTokenClient = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") })
+            {
+                oldTokenClient.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", mcpToken);
+                Assert.Equal(HttpStatusCode.Unauthorized,
+                    (await oldTokenClient.PostAsync("mcp", JsonContent.Create(new { }))).StatusCode);
+                oldTokenClient.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", replacementMcpToken);
+                Assert.NotEqual(HttpStatusCode.Unauthorized,
+                    (await oldTokenClient.PostAsync("mcp", JsonContent.Create(new { }))).StatusCode);
+            }
             var handler = new HttpClientHandler { UseCookies = true, CookieContainer = new CookieContainer() };
             using var client = new HttpClient(handler) { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
             Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("api/accounts")).StatusCode);

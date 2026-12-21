@@ -41,6 +41,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly ICommandRegistry _commandRegistry;
     private readonly IRuleService _ruleService;
     private readonly ISendMailService _smtp;
+    /// <summary>Provided by the main window so deleting Scheduled also cancels its durable send.</summary>
+    public IScheduledMailCancellation? ScheduledCancellation { get; set; }
     private readonly IFlagService? _flagService;
     // Null in tests that construct the VM without it; every use site treats a null service as
     // "nothing is watched", mirroring how _flagService degrades in ResolveFlagNamesAsync.
@@ -4456,6 +4458,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         existing.FlagId = null;
                         existing.FlagName = null;
                         existing.FlagColorHex = null;
+                        existing.FlagColorEntireRow = false;
                     }
                 }
                 continue;
@@ -5157,6 +5160,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 m.FlagName     = def.Name;
                 m.FlagColorHex = def.ColorHex;
+                m.FlagColorEntireRow = def.ColorEntireRow;
             }
         }
     }
@@ -5188,6 +5192,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         existing.FlagId         = fresh.FlagId;
         existing.FlagName       = fresh.FlagName;
         existing.FlagColorHex   = fresh.FlagColorHex;
+        existing.FlagColorEntireRow = fresh.FlagColorEntireRow;
         existing.IsServerFlagged = fresh.IsServerFlagged;
         if (fresh.Direction != MessageDirection.Unknown)
             existing.Direction = fresh.Direction;
@@ -6400,6 +6405,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 detail = await _imap.GetMessageDetailAsync(
                     summary.AccountId, summary.FolderName, summary.MessageId, token);
+                var localCopy = await _localStore.LoadDetailAsync(
+                    summary.AccountId, summary.FolderName, summary.MessageId);
+                if (localCopy is not null)
+                    detail.Attachments = detail.Attachments.Concat(localCopy.Attachments.Where(a =>
+                        a.DownloadedLinkKey is not null &&
+                        detail.Attachments.All(existing => existing.DownloadedLinkKey != a.DownloadedLinkKey))).ToList();
             }
             else
             {
@@ -7668,6 +7679,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             message.FlagId       = wasFlagged ? null : def?.Id.ToString();
             message.FlagName     = def?.Name;
             message.FlagColorHex = def?.ColorHex;
+            message.FlagColorEntireRow = def?.ColorEntireRow == true;
             if (_announceFlagStatus)
             {
                 var text = wasFlagged ? "Unflagged" : $"{message.FlagName ?? "Flagged"}";
@@ -7693,6 +7705,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 msg.FlagId       = targetFlagId;
                 msg.FlagName     = def?.Name;
                 msg.FlagColorHex = def?.ColorHex;
+                msg.FlagColorEntireRow = def?.ColorEntireRow == true;
             }
             if (_announceFlagStatus)
             {
@@ -7716,6 +7729,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             message.FlagId       = flagId;
             message.FlagName     = def?.Name;
             message.FlagColorHex = def?.ColorHex;
+            message.FlagColorEntireRow = def?.ColorEntireRow == true;
             if (_announceFlagStatus)
             {
                 var text = flagId == null ? "Unflagged" : (message.FlagName ?? "Flagged");
@@ -7739,6 +7753,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 msg.FlagId       = flagId;
                 msg.FlagName     = def?.Name;
                 msg.FlagColorHex = def?.ColorHex;
+                msg.FlagColorEntireRow = def?.ColorEntireRow == true;
             }
             if (_announceFlagStatus)
             {
@@ -7773,6 +7788,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     {
                         msg.FlagName     = def.Name;
                         msg.FlagColorHex = def.ColorHex;
+                        msg.FlagColorEntireRow = def.ColorEntireRow;
                     }
                     else
                     {
@@ -7781,6 +7797,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         msg.FlagId       = null;
                         msg.FlagName     = null;
                         msg.FlagColorHex = null;
+                        msg.FlagColorEntireRow = false;
                     }
                 }
             }
@@ -8028,15 +8045,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     yield return (account, folder);
             }
 
-            // The canonical tree is built from local POP3/Eudora folders, but system nodes are
-            // account-independent views. A remote account assigned to the same root contributes
-            // its real IMAP/Graph INBOX to In, Sent to Sent, etc. The server folders stay physical;
-            // custom remote folders are never guessed or merged.
+            // System nodes include every account assigned to this root, including local accounts
+            // added after the canonical tree was built and therefore lacking persisted bindings.
+            // Custom folders still require explicit bindings.
             foreach (var systemSource in sources.Where(source => source.Kind != SpecialFolderKind.None))
             {
                 foreach (var account in Accounts.Where(candidate =>
                              AccountBelongsToCanonicalRoot(candidate, systemSource.RootId) &&
-                             candidate.BackendKind is BackendKind.ImapSmtp or BackendKind.MicrosoftGraph))
+                             candidate.BackendKind is BackendKind.ImapSmtp or BackendKind.MicrosoftGraph
+                                 or BackendKind.Pop3Smtp or BackendKind.LocalArchive))
                 {
                     if (connectedOnly && !_connectedAccountIds.Contains(account.Id)) continue;
                     if (!_cachedFolders.TryGetValue(account.Id, out var folders)) continue;
@@ -8817,7 +8834,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             .ToHashSet();
         foreach (var account in Accounts.Where(candidate =>
                      AccountBelongsToCanonicalRoot(candidate, canonical.RootId) &&
-                     candidate.BackendKind is BackendKind.ImapSmtp or BackendKind.MicrosoftGraph))
+                     candidate.BackendKind is BackendKind.ImapSmtp or BackendKind.MicrosoftGraph
+                         or BackendKind.Pop3Smtp or BackendKind.LocalArchive))
         {
             if (!_cachedFolders.TryGetValue(account.Id, out var folders)) continue;
             foreach (var folder in folders.Where(candidate => candidate.Kind == canonical.Kind &&
@@ -9059,6 +9077,32 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (toDelete.Count == 0) return;
 
+        var scheduledMessages = toDelete.Where(message =>
+            message.FolderName.Equals("Scheduled", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var cancelledScheduled = 0;
+        if (scheduledMessages.Length > 0)
+        {
+            if (ScheduledCancellation == null)
+            {
+                SetStatus("Scheduled sending could not be cancelled. No messages were deleted.",
+                    AnnouncementCategory.Result);
+                return;
+            }
+            try
+            {
+                cancelledScheduled = await ScheduledCancellation.CancelByLocalMessageIdsAsync(
+                    scheduledMessages.Select(message => (message.AccountId, message.MessageId)).ToArray(),
+                    _messageActionShutdownCts.Token);
+            }
+            catch (Exception ex)
+            {
+                LogService.Log("Cancel scheduled messages before deletion", ex);
+                SetStatus("Scheduled sending could not be cancelled. No messages were deleted: " + ex.Message,
+                    AnnouncementCategory.Result);
+                return;
+            }
+        }
+
         // Stop an open composer before its next auto-save can recreate a draft the user
         // has explicitly deleted from the message list.
         MessagesDeleting?.Invoke(toDelete);
@@ -9149,7 +9193,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 if (sourceFolder != null)
                     affectedFolders.Add((group.Key.AccountId, sourceFolder));
 
-                if (toRecoveryDeleted && sourceKind is not SpecialFolderKind.RecoveryDeleted)
+                if (group.Key.FolderName.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_localStore is not ILocalMailboxStore localMailbox)
+                        throw new InvalidOperationException("The local Scheduled store is unavailable.");
+                    // Scheduled is a local queue projection, even for IMAP accounts. Once
+                    // cancelled, its copy must disappear rather than becoming an inert
+                    // message in a server Trash folder (which may not exist locally).
+                    await localMailbox.DeleteLocalMessagesAsync(group.Key.AccountId,
+                        group.Key.FolderName, uids, ct);
+                }
+                else if (toRecoveryDeleted && sourceKind is not SpecialFolderKind.RecoveryDeleted)
                 {
                     // Shift+Delete means "handled": mark the source as read before moving it.
                     // Await the server mutation so IMAP/Graph cannot MOVE an unread message first.
@@ -9173,7 +9227,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     await _imap.MoveToTrashBatchAsync(
                         group.Key.AccountId, group.Key.FolderName, uids, ct);
 
-                if (!OnlineMode)
+                if (!OnlineMode && !group.Key.FolderName.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
                     await _localStore.DeleteSummariesAsync(group.Key.AccountId, group.Key.FolderName, uids);
                 processed += uids.Count;
             }
@@ -9203,6 +9257,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             var count = toDelete.Count;
             var outcome = toRecoveryDeleted ? "moved to RecoveryDeleted" : "deleted";
+            if (cancelledScheduled > 0) outcome += "; scheduled sending cancelled";
             SetStatus(Messages.Count > 0
                 ? $"{count} {(count == 1 ? "message" : "messages")} {outcome}."
                 : $"{count} {(count == 1 ? "message" : "messages")} {outcome}. Folder is now empty.",
@@ -11296,14 +11351,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     Stopwatch.GetElapsedTime(stageStarted),
                     $"messages={uids.Count}; source={group.Key.FolderName}; destination={destinationName}");
                 stageStarted = Stopwatch.GetTimestamp();
-                await _imap.MoveMessagesAsync(
+                var uidMapping = await _imap.MoveMessagesWithMappingAsync(
                     group.Key.AccountId, group.Key.FolderName, uids,
                     destinationName, ct);
                 var backend = Accounts.FirstOrDefault(account => account.Id == group.Key.AccountId)?.BackendKind;
                 if (backend is BackendKind.ImapSmtp or BackendKind.MicrosoftGraph &&
                     _localStore is ILocalMailboxStore mailboxStore)
+                {
                     await mailboxStore.MoveLocalMessagesAsync(
                         group.Key.AccountId, group.Key.FolderName, destinationName, uids, ct);
+                    if (backend == BackendKind.ImapSmtp && _localStore is LocalStoreService localStore)
+                        await localStore.PreserveDownloadedDocumentsAfterImapMoveAsync(
+                            group.Key.AccountId, destinationName, uidMapping, ct);
+                }
                 PerformanceLogService.Record("Message move: update local store",
                     Stopwatch.GetElapsedTime(stageStarted),
                     $"messages={uids.Count}; source={group.Key.FolderName}; destination={destinationName}");

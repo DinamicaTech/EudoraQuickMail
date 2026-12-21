@@ -19,6 +19,9 @@ public class AttachmentModel
     /// <summary>True for a MIME resource embedded in the body rather than a user attachment.</summary>
     public bool IsInline { get; set; }
 
+    /// <summary>Stable rule/link key for a locally downloaded document; null for MIME attachments.</summary>
+    public string? DownloadedLinkKey { get; set; }
+
     /// <summary>Raw bytes. Null for received attachments until explicitly downloaded.</summary>
     public byte[]? Content { get; set; }
 

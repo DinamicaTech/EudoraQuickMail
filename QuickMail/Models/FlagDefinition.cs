@@ -17,6 +17,10 @@ public partial class FlagDefinition : ObservableObject
     [ObservableProperty]
     private string _colorHex = "#C05621";
 
+    /// <summary>When enabled, tint the complete message row instead of showing only the flag stripe.</summary>
+    [ObservableProperty]
+    private bool _colorEntireRow;
+
     [ObservableProperty]
     private int _sortOrder;
 

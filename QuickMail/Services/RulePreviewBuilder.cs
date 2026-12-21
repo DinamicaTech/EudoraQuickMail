@@ -19,6 +19,7 @@ public static class RulePreviewBuilder
             RuleAction.Autoresponse => "Queue an autoresponse to each eligible incoming message.",
             RuleAction.SetFlag => step.FlagId == null ? "Remove flag." : $"Set flag {step.FlagId}.",
             RuleAction.Execute => $"Execute {step.CommandLine}" + (step.AddSubjectToCommandLine ? " (subject as last argument)." : "."),
+            RuleAction.DownloadUrlDocument => $"Download the PDF from the link labeled '{step.DocumentLinkText}' on {step.DocumentLinkHost} and attach it locally.",
             _ => "No action."
         }));
         if (rule.AlsoMarkAsRead && rule.Action != RuleAction.MarkAsRead) action += " Also mark as read.";

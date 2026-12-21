@@ -50,6 +50,61 @@ public sealed class NewMailPopupPreferenceTests : IDisposable
         Assert.Throws<ArgumentException>(() => preferences.SuppressSender("not an email"));
     }
 
+    [Theory]
+    [InlineData("person@gmail.com")]
+    [InlineData("person@hotmail.es")]
+    [InlineData("person@subdomain.outlook.com")]
+    [InlineData("person@icloud.com")]
+    [InlineData("person@web.de")]
+    [InlineData("person@mailinator.com")]
+    [InlineData("person@sub.10minutemail.com")]
+    public void SharedProviderDomain_CannotBeSuppressed(string sender)
+    {
+        var preferences = Create();
+        Assert.False(NewMailPopupPreferenceService.CanSuppressDomain(sender[(sender.IndexOf('@') + 1)..]));
+        Assert.Throws<InvalidOperationException>(() => preferences.SuppressDomain(sender));
+        Assert.Empty(preferences.SuppressedDomains);
+        preferences.SuppressSender(sender);
+        Assert.True(preferences.IsSuppressed(sender));
+    }
+
+    [Fact]
+    public void BundledDomainSnapshot_DoesNotRequireNetworkAndAllowsOtherDomains()
+    {
+        Assert.False(NewMailPopupPreferenceService.CanSuppressDomain("web.de"));
+        Assert.False(NewMailPopupPreferenceService.CanSuppressDomain("mailinator.com"));
+        Assert.True(NewMailPopupPreferenceService.CanSuppressDomain("dinamica.tech"));
+    }
+
+    [Fact]
+    public void ListsAndIndependentReactivation_Persist()
+    {
+        var preferences = Create();
+        preferences.SuppressSender("alice@example.com");
+        preferences.SuppressDomain("bob@example.com");
+        Assert.Equal(["alice@example.com"], preferences.SuppressedSenders);
+        Assert.Equal(["example.com"], preferences.SuppressedDomains);
+
+        preferences.EnableSender("alice@example.com");
+        Assert.True(preferences.IsSuppressed("alice@example.com")); // Domain exclusion remains.
+        preferences.EnableDomain("example.com");
+        Assert.False(Create().IsSuppressed("alice@example.com"));
+        Assert.Empty(Create().SuppressedDomains);
+    }
+
+    [Fact]
+    public void PreviouslySavedSharedDomain_IsIgnored()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, "new-mail-popup-preferences.json"),
+            "{\"Senders\":[],\"Domains\":[\"gmail.com\",\"web.de\",\"mailinator.com\",\"example.com\"]}");
+        var preferences = Create();
+        Assert.False(preferences.IsSuppressed("person@gmail.com"));
+        Assert.False(preferences.IsSuppressed("person@web.de"));
+        Assert.False(preferences.IsSuppressed("person@mailinator.com"));
+        Assert.Equal(["example.com"], preferences.SuppressedDomains);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);

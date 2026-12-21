@@ -24,7 +24,7 @@ public sealed class NewMailPopupPreferenceService
             foreach (var sender in saved?.Senders ?? [])
                 if (TryAddress(sender, out var address, out _)) _senders.Add(address);
             foreach (var domain in saved?.Domains ?? [])
-                if (IsValidDomain(domain)) _domains.Add(domain.Trim().ToLowerInvariant());
+                if (CanSuppressDomain(domain)) _domains.Add(domain.Trim().ToLowerInvariant());
         }
         catch (Exception ex)
         {
@@ -44,6 +44,21 @@ public sealed class NewMailPopupPreferenceService
         lock (_gate) return (_senders.Contains(address), _domains.Contains(domain));
     }
 
+    /// <summary>Domain-wide exclusions are limited to organization-owned mail domains.</summary>
+    public static bool CanSuppressDomain(string? domain) =>
+        !string.IsNullOrWhiteSpace(domain) && SpamPolicy.CanBlockDomain(domain.Trim()) &&
+        !SharedEmailDomainCatalog.IsSharedOrDisposable(domain);
+
+    public IReadOnlyList<string> SuppressedSenders
+    {
+        get { lock (_gate) return _senders.OrderBy(x => x).ToArray(); }
+    }
+
+    public IReadOnlyList<string> SuppressedDomains
+    {
+        get { lock (_gate) return _domains.OrderBy(x => x).ToArray(); }
+    }
+
     public void SuppressSender(string from)
     {
         if (!TryAddress(from, out var address, out _)) throw new ArgumentException("Invalid sender address.", nameof(from));
@@ -58,11 +73,36 @@ public sealed class NewMailPopupPreferenceService
     public void SuppressDomain(string from)
     {
         if (!TryAddress(from, out _, out var domain)) throw new ArgumentException("Invalid sender address.", nameof(from));
+        if (!CanSuppressDomain(domain))
+            throw new InvalidOperationException("Domain-wide pop-up exclusions are not allowed for shared mail providers. Exclude the individual sender instead.");
         lock (_gate)
         {
             if (!_domains.Add(domain)) return;
             try { Save(); }
             catch { _domains.Remove(domain); throw; }
+        }
+    }
+
+    public void EnableSender(string sender)
+    {
+        if (!TryAddress(sender, out var address, out _)) throw new ArgumentException("Invalid sender address.", nameof(sender));
+        lock (_gate)
+        {
+            if (!_senders.Remove(address)) return;
+            try { Save(); }
+            catch { _senders.Add(address); throw; }
+        }
+    }
+
+    public void EnableDomain(string domain)
+    {
+        if (!IsValidDomain(domain)) throw new ArgumentException("Invalid domain.", nameof(domain));
+        domain = domain.Trim().ToLowerInvariant();
+        lock (_gate)
+        {
+            if (!_domains.Remove(domain)) return;
+            try { Save(); }
+            catch { _domains.Add(domain); throw; }
         }
     }
 

@@ -21,6 +21,7 @@ public partial class RuleService : IRuleService
     private List<MailRule> _cache = [];
     private bool _loaded;
     public Func<MailRule, MailMessageSummary, CancellationToken, Task>? ForwardMessageAsync { get; set; }
+    public Func<MailRule, MailMessageSummary, bool, CancellationToken, Task>? ForwardMessageWithContextAsync { get; set; }
     public Func<MailRule, MailMessageSummary, CancellationToken, Task>? ReplyTemplateAsync { get; set; }
     public Func<MailRule, MailMessageSummary, CancellationToken, Task>? AutoresponseAsync { get; set; }
     public IFlagService? FlagService { get; set; }
@@ -103,6 +104,7 @@ public partial class RuleService : IRuleService
         r.UseBodyCondition, r.BodyContains,
         r.MustHaveAttachments, r.Action, r.AlsoMarkAsRead, r.TargetFolder, r.ForwardTo, r.ReplyTemplateId, r.ActiveUntil,
         r.FlagId, r.CommandLine, r.AddSubjectToCommandLine, r.AutoResponseSubject, r.AutoResponseBody,
+        r.DocumentLinkText, r.DocumentLinkHost, r.DocumentLinkPath,
         JsonSerializer.Serialize(r.AdditionalActions));
 
     public void SaveRules(List<MailRule> rules)
@@ -262,7 +264,7 @@ public partial class RuleService : IRuleService
             try
             {
                 await FilterOperationTrace.RunAsync("Rules: action", $"account={accountId}; action={rule.Action}; messages={matched.Count}",
-                    $"Applying {rule.Action} to {matched.Count:N0} message(s)…", () => ExecuteActionAsync(rule, matched, accountId, ct));
+                    $"Applying {rule.Action} to {matched.Count:N0} message(s)…", () => ExecuteActionAsync(rule, matched, accountId, ct, automaticOnly));
                 foreach (var m in matched)
                     affectedKeys.Add((m.MessageId, m.AccountId, m.FolderName));
 
@@ -434,7 +436,7 @@ public partial class RuleService : IRuleService
     // ── Action Execution ────────────────────────────────────────────────────
 
     private async Task ExecuteActionAsync(
-        MailRule rule, List<MailMessageSummary> matched, Guid accountId, CancellationToken ct)
+        MailRule rule, List<MailMessageSummary> matched, Guid accountId, CancellationToken ct, bool automaticOnly = false)
     {
         var steps = rule.GetActionSteps();
         if (rule.IsSpamFilter) SpamPolicy.Validate(rule);
@@ -449,7 +451,7 @@ public partial class RuleService : IRuleService
         }
         if (steps.Count > 1) rule.SetActionSteps(steps);
         if (steps.Count == 1 || rule.IsSpamFilter)
-        { await ExecuteSingleActionAsync(rule, matched, accountId, ct); return; }
+        { await ExecuteSingleActionAsync(rule, matched, accountId, ct, automaticOnly: automaticOnly); return; }
         var completed = new List<string>();
         var readApplied = false;
         var current = "";
@@ -468,7 +470,7 @@ public partial class RuleService : IRuleService
                 await FilterOperationTrace.RunAsync("Rules: action step",
                     $"account={accountId}; action={step.Action}; messages={matched.Count}",
                     $"Applying {current} to {matched.Count:N0} message(s)…",
-                    () => ExecuteSingleActionAsync(rule.ForAction(step), matched, accountId, ct, strict: true));
+                    () => ExecuteSingleActionAsync(rule.ForAction(step), matched, accountId, ct, strict: true, automaticOnly: automaticOnly));
                 completed.Add(current);
             }
             if (rule.AlsoMarkAsRead && !readApplied)
@@ -504,6 +506,7 @@ public partial class RuleService : IRuleService
                 throw new InvalidOperationException("Target folder is required for Move to folder action.");
             if (step.Action == RuleAction.Forward) RuleForwardService.ValidateDestination(step.ForwardTo);
             if (step.Action == RuleAction.Execute) RuleExecuteService.CreateStartInfo(step.CommandLine, step.AddSubjectToCommandLine, "");
+            if (step.Action == RuleAction.DownloadUrlDocument) RuleDocumentDownloadService.ValidateSelector(step);
             if (step.Action == RuleAction.ReplyTemplate && !step.ReplyTemplateId.HasValue)
                 throw new InvalidOperationException("Select an existing reply template.");
             if (step.Action == RuleAction.Autoresponse &&
@@ -519,7 +522,7 @@ public partial class RuleService : IRuleService
         MailRule rule,
         List<MailMessageSummary> matched,
         Guid accountId,
-        CancellationToken ct, bool strict = false)
+        CancellationToken ct, bool strict = false, bool automaticOnly = false)
     {
         if (rule.IsSpamFilter)
         {
@@ -540,7 +543,11 @@ public partial class RuleService : IRuleService
         switch (rule.Action)
         {
             case RuleAction.Execute:
-                foreach (var message in matched) await ExecuteCommandAsync(rule, message, ct);
+                await ExecuteForEachMessageAsync(matched, message => ExecuteCommandAsync(rule, message, ct), ct);
+                break;
+            case RuleAction.DownloadUrlDocument:
+                await ExecuteForEachMessageAsync(matched,
+                    message => RuleDocumentDownloadService.DownloadForMessageAsync(rule, message, _imap, _store, ct), ct);
                 break;
             case RuleAction.SetFlag:
                 var flags = FlagService ?? throw new InvalidOperationException("Flags are not available.");
@@ -555,17 +562,20 @@ public partial class RuleService : IRuleService
                 break;
             case RuleAction.ReplyTemplate:
                 if (ReplyTemplateAsync == null) throw new InvalidOperationException("Template replies are not available.");
-                foreach (var message in matched) await ReplyTemplateAsync(rule, message, ct);
+                await ExecuteForEachMessageAsync(matched, message => ReplyTemplateAsync(rule, message, ct), ct);
                 if (rule.AlsoMarkAsRead) await MarkAsReadAsync(matched, ct);
                 break;
             case RuleAction.Autoresponse:
                 if (AutoresponseAsync == null) throw new InvalidOperationException("Autoresponse is not available.");
-                foreach (var message in matched) await AutoresponseAsync(rule, message, ct);
+                await ExecuteForEachMessageAsync(matched, message => AutoresponseAsync(rule, message, ct), ct);
                 if (rule.AlsoMarkAsRead) await MarkAsReadAsync(matched, ct);
                 break;
             case RuleAction.Forward:
-                if (ForwardMessageAsync == null) throw new InvalidOperationException("Forwarding is not available.");
-                foreach (var message in matched) await ForwardMessageAsync(rule, message, ct);
+                if (ForwardMessageWithContextAsync is { } contextualForward)
+                    await ExecuteForEachMessageAsync(matched, message => contextualForward(rule, message, automaticOnly, ct), ct);
+                else if (ForwardMessageAsync is { } forward)
+                    await ExecuteForEachMessageAsync(matched, message => forward(rule, message, ct), ct);
+                else throw new InvalidOperationException("Forwarding is not available.");
                 if (rule.AlsoMarkAsRead) await MarkAsReadAsync(matched, ct);
                 break;
             case RuleAction.MarkAsRead:
@@ -598,6 +608,29 @@ public partial class RuleService : IRuleService
                         RuleAction.Autoresponse => "; processed with duplicate/automatic-reply protection (not delivery confirmation)",
                         _ => ""
                     }), ct);
+    }
+
+    private static async Task ExecuteForEachMessageAsync(IEnumerable<MailMessageSummary> messages,
+        Func<MailMessageSummary, Task> action, CancellationToken ct)
+    {
+        foreach (var message in messages)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await action(message); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                static string Safe(string value)
+                {
+                    var clean = Regex.Replace(value, @"\s+", " ").Trim();
+                    return clean.Length > 120 ? clean[..120] + "…" : clean;
+                }
+                throw new InvalidOperationException(
+                    $"Message: '{Safe(message.Subject)}' | From: {Safe(message.From)} | " +
+                    $"Date: {message.Date.ToLocalTime():dd/MM/yyyy HH:mm} | " +
+                    $"Folder: {Safe(message.FolderName)} | ID: {Safe(message.MessageId)}. {ex.Message}", ex);
+            }
+        }
     }
 
     private async Task MarkAsReadAsync(List<MailMessageSummary> messages, CancellationToken ct, bool strict = false)
@@ -658,7 +691,7 @@ public partial class RuleService : IRuleService
             if (group.Key.FolderName.Equals(physicalTarget, StringComparison.Ordinal)) continue;
             try
             {
-                await _imap.MoveMessagesAsync(
+                var uidMapping = await _imap.MoveMessagesWithMappingAsync(
                     group.Key.AccountId, group.Key.FolderName, uids, physicalTarget, ct);
 
                 // IMAP and Graph are server-authoritative, but the message list and canonical local
@@ -677,6 +710,9 @@ public partial class RuleService : IRuleService
                     physicalTarget = await ResolveTargetFolderAsync(targetFolder, group.Key.AccountId);
                     await mailboxStore.MoveLocalMessagesAsync(
                         group.Key.AccountId, group.Key.FolderName, physicalTarget, uids, ct);
+                    if (backend == BackendKind.ImapSmtp && _store is LocalStoreService localStore)
+                        await localStore.PreserveDownloadedDocumentsAfterImapMoveAsync(
+                            group.Key.AccountId, physicalTarget, uidMapping, ct);
                 }
                 if (appliedRule != null && _store is LocalStoreService activityStore)
                     foreach (var message in group)

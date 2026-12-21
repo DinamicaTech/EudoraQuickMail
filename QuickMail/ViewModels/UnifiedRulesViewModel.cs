@@ -207,7 +207,7 @@ public partial class UnifiedRulesViewModel : ObservableObject
         if (row.Client is { } client && row.RunsWhere != RuleRunsWhere.Server)
         {
             if (ClientEditorRequested != null) { ClientEditorRequested.Invoke(client); return; }
-            if (client.AdditionalActions.Count > 0 || client.Action is RuleAction.SetFlag or RuleAction.Forward or RuleAction.ReplyTemplate or RuleAction.Autoresponse or RuleAction.Execute)
+            if (client.AdditionalActions.Count > 0 || client.Action is RuleAction.SetFlag or RuleAction.Forward or RuleAction.ReplyTemplate or RuleAction.Autoresponse or RuleAction.Execute or RuleAction.DownloadUrlDocument)
             {
                 StatusText = "This rule requires the client Rules Manager; it cannot be simplified in the server editor.";
                 ClientRuleNoticeRequested?.Invoke(StatusText);

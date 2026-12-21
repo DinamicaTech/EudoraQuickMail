@@ -189,8 +189,9 @@ public sealed class WindowsToastNotificationService : INotificationService, IDis
 
         builder.AddButton("No pop-up from sender", ToastActivationType.Foreground,
             new ToastArguments().Add("action", "muteSender").Add("sender", address).ToString());
-        builder.AddButton("No pop-up from domain", ToastActivationType.Foreground,
-            new ToastArguments().Add("action", "muteDomain").Add("sender", address).ToString());
+        if (NewMailPopupPreferenceService.CanSuppressDomain(SpamPolicy.Domain(address)))
+            builder.AddButton("No pop-up from domain", ToastActivationType.Foreground,
+                new ToastArguments().Add("action", "muteDomain").Add("sender", address).ToString());
     }
 
     private void OnToastActivated(ToastNotificationActivatedEventArgsCompat e)

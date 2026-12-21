@@ -20,9 +20,9 @@
          System.Windows(.Media) types this codebase uses unqualified (Point, Size, Color, Brush,
          Application, MessageBox, ...). -->
     <UseWindowsForms>true</UseWindowsForms>
-    <Version>0.8.87</Version>
-    <AssemblyVersion>0.8.87</AssemblyVersion>
-    <FileVersion>0.8.87</FileVersion>
+    <Version>0.8.95</Version>
+    <AssemblyVersion>0.8.95</AssemblyVersion>
+    <FileVersion>0.8.95</FileVersion>
     <!-- Velopack needs a hand-written Main that runs VelopackApp.Build().Run() before WPF
          initializes (install/update/uninstall hooks run and may exit the process). App.xaml
          therefore compiles as Page (no generated Main) and the entry point is declared here. -->
@@ -89,6 +89,13 @@
          select and upscale its smallest frame on some DPI configurations. -->
     <Resource Include="Assets\App\QuickMail.png" />
     <EmbeddedResource Include="Themes\BuiltIn\*.json" />
+    <!-- Offline snapshot of willwhite/freemail (ISC). Update manually with scripts/Update-FreemailData.ps1. -->
+    <EmbeddedResource Include="Assets\EmailDomains\free.txt"
+                      LogicalName="QuickMail.Assets.EmailDomains.free.txt" />
+    <EmbeddedResource Include="Assets\EmailDomains\disposable.txt"
+                      LogicalName="QuickMail.Assets.EmailDomains.disposable.txt" />
+    <EmbeddedResource Include="Assets\EmailDomains\LICENSE.freemail"
+                      LogicalName="QuickMail.Assets.EmailDomains.LICENSE.freemail" />
     <!-- HugeRTE is MIT-licensed and self-hosted: no CDN, API key, telemetry, or runtime fee. -->
     <Content Include="Assets\HugeRte\**\*" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
@@ -128,9 +135,13 @@
          final release) pins 4.7.0, vulnerable to GHSA-rxg9-xrhp-64gj; 4.7.2 is the patched build. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
     <PackageReference Include="System.Drawing.Common" Version="4.7.2" />
+    <!-- The MCP dependency resolves System.Text.Json 10.0.13 transitively; 10.0.16 fixes
+         GHSA-jhxf-6qff-p2jg (crafted JSON can cause excessive CPU use). -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="DnsClient" Version="1.8.0" />
     <PackageReference Include="MailKit" Version="4.17.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.85.2" />
     <PackageReference Include="Microsoft.Identity.Client.Desktop" Version="4.85.2" />
     <PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.85.2" />

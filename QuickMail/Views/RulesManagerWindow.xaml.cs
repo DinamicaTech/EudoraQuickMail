@@ -161,6 +161,66 @@ public partial class RulesManagerWindow : Window
         FocusFirstRule();
     }
 
+    private async void ChooseDocumentLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: RuleActionStep action } || _vm.SelectedRule is null) return;
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        _vm.StatusText = "Finding the most recent matching message with links…";
+        try
+        {
+            var sample = await _vm.FindDocumentSampleAsync();
+            if (sample is null)
+            {
+                _vm.StatusText = "No matching message with a labeled HTTPS link was found. Select an example message and try again.";
+                return;
+            }
+            var links = RuleDocumentDownloadService.ExtractLinks(sample.HtmlBody);
+            var picker = new Window
+            {
+                Title = "Choose document link", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Width = 700, Height = 410, MinWidth = 480, MinHeight = 250, ShowInTaskbar = false,
+                FontFamily = FontFamily, FontSize = FontSize, Background = Background, Foreground = Foreground,
+            };
+            var grid = new Grid { Margin = new Thickness(12) };
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var intro = new TextBlock
+            {
+                Text = $"Message: {sample.Subject}\nFrom: {sample.From}\nChoose the visible link label to use for future matching messages.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10),
+            };
+            Grid.SetRow(intro, 0); grid.Children.Add(intro);
+            var list = new ListBox { ItemsSource = links, DisplayMemberPath = nameof(RuleDocumentLink.Display),
+                SelectedIndex = 0 };
+            Grid.SetRow(list, 1); grid.Children.Add(list);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            var choose = new Button { Content = "Use selected link", IsDefault = true, Padding = new Thickness(10, 3, 10, 3) };
+            choose.Click += (_, _) => { if (list.SelectedItem is not null) picker.DialogResult = true; };
+            var cancel = new Button { Content = "Cancel", IsCancel = true,
+                Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(8, 0, 0, 0) };
+            buttons.Children.Add(choose); buttons.Children.Add(cancel);
+            Grid.SetRow(buttons, 2); grid.Children.Add(buttons);
+            picker.Content = grid;
+            if (picker.ShowDialog() != true || list.SelectedItem is not RuleDocumentLink selected) return;
+            action.DocumentLinkText = selected.Label;
+            action.DocumentLinkHost = selected.Url.Host;
+            action.DocumentLinkPath = links.Count(link =>
+                string.Equals(link.Label, selected.Label, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(link.Url.Host, selected.Url.Host, StringComparison.OrdinalIgnoreCase)) > 1
+                ? selected.Url.AbsolutePath : null;
+            _vm.StatusText = $"Document link selected: {selected.Label}. Save the rule to activate it.";
+        }
+        catch (Exception ex)
+        {
+            LogService.Log("Choose document link for rule", ex);
+            _vm.StatusText = $"Could not inspect a matching message: {ex.Message}";
+        }
+        finally { button.IsEnabled = true; }
+    }
+
     private void OnCloseRequested()
     {
         Close();

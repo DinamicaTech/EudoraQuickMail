@@ -140,6 +140,13 @@ public partial class RulesManagerViewModel : ObservableObject
     /// <summary>Raised to simulate the selected rule without changing messages or folders.</summary>
     public event Func<MailRule, Task<RulePreviewResult>>? PreviewRuleRequested;
 
+    /// <summary>Finds a recent matching message with an HTML link for the document action.</summary>
+    public event Func<MailRule, Task<MailMessageDetail?>>? FindDocumentSampleRequested;
+
+    public Task<MailMessageDetail?> FindDocumentSampleAsync() =>
+        SelectedRule is { } rule && FindDocumentSampleRequested is { } find
+            ? find(rule) : Task.FromResult<MailMessageDetail?>(null);
+
     /// <summary>Raised after a simulation so the View can display the detailed result.</summary>
     public event Action<RulePreviewResult>? PreviewReady;
 
@@ -230,8 +237,19 @@ public partial class RulesManagerViewModel : ObservableObject
     private bool _seeAllFilters;
     [ObservableProperty]
     private bool _showSpamFilters;
+    [ObservableProperty]
+    private bool _showGenericDomainRules;
     partial void OnShowSpamFiltersChanged(bool value)
     {
+        if (value) ShowGenericDomainRules = false;
+        RulesView.Refresh();
+        EnsureVisibleSelection();
+        NotifyVisibleRuleCount();
+    }
+
+    partial void OnShowGenericDomainRulesChanged(bool value)
+    {
+        if (value) ShowSpamFilters = false;
         RulesView.Refresh();
         EnsureVisibleSelection();
         NotifyVisibleRuleCount();
@@ -285,6 +303,7 @@ public partial class RulesManagerViewModel : ObservableObject
     {
         if (item is not MailRule rule) return false;
         if (rule.IsSpamFilter != ShowSpamFilters) return false;
+        if (ShowGenericDomainRules && !IsGenericDomainRule(rule)) return false;
         if (_targetFolderFilter is { Count: > 0 } &&
             (rule.Action != RuleAction.MoveToFolder || rule.TargetFolder == null ||
              !_targetFolderFilter.Contains(rule.TargetFolder)))
@@ -293,6 +312,20 @@ public partial class RulesManagerViewModel : ObservableObject
             && !MatchesMessage(rule, _compatibilityMessage, _compatibilityBody))
             return false;
         return MatchesSearch(rule);
+    }
+
+    private static bool IsGenericDomainRule(MailRule rule)
+    {
+        if (!rule.UseFromCondition || string.IsNullOrWhiteSpace(rule.FromContains)) return false;
+        var criterion = rule.FromContains.Trim();
+        string domain;
+        if (criterion.StartsWith("*@", StringComparison.Ordinal)) domain = criterion[2..];
+        else if (criterion.StartsWith('@')) domain = criterion[1..];
+        else if (!criterion.Contains('@')) domain = criterion;
+        else return false; // A complete sender address is not a domain-wide rule.
+
+        return Uri.CheckHostName(domain) == UriHostNameType.Dns && domain.Contains('.')
+            && !NewMailPopupPreferenceService.CanSuppressDomain(domain);
     }
 
     public void SetTargetFolderFilter(IEnumerable<string> aliases)
@@ -310,6 +343,7 @@ public partial class RulesManagerViewModel : ObservableObject
     {
         var rule = Rules.FirstOrDefault(candidate => candidate.Id == ruleId);
         if (rule == null) return;
+        if (!IsGenericDomainRule(rule)) ShowGenericDomainRules = false;
         ShowSpamFilters = rule.IsSpamFilter;
         // A direct request to show an existing match must make it visible even if another search or
         // target-folder filter was left active in the modeless manager.
@@ -515,6 +549,7 @@ public partial class RulesManagerViewModel : ObservableObject
         new() { Action = RuleAction.Autoresponse, DisplayName = "Autoresponse" },
         new() { Action = RuleAction.SetFlag, DisplayName = "Flag" },
         new() { Action = RuleAction.Execute, DisplayName = "Execute" },
+        new() { Action = RuleAction.DownloadUrlDocument, DisplayName = "Download URL document" },
         new() { Action = (RuleAction)(-1), DisplayName = "Remove action" },
     };
 
@@ -587,6 +622,7 @@ public partial class RulesManagerViewModel : ObservableObject
     [RelayCommand]
     private void NewRule()
     {
+        ShowGenericDomainRules = false;
         ShowSpamFilters = false;
         // New rules default to the global "All accounts" scope; the operator can narrow one when
         // needed. (No accounts is a
@@ -616,6 +652,7 @@ public partial class RulesManagerViewModel : ObservableObject
     /// </summary>
     public void AddPrefilledRule(MailRule template)
     {
+        if (!IsGenericDomainRule(template)) ShowGenericDomainRules = false;
         if (_alsoFilterOutMailboxByDefault)
             template.AlsoFilterOutMailbox = true;
         _pendingRuleIds.Add(template.Id);
@@ -888,7 +925,7 @@ public partial class RulesManagerViewModel : ObservableObject
             FolderError = "Select an existing reply template.";
             return false;
         }
-        if (rule.GetActionSteps().Any(a => a.Action is RuleAction.MoveToFolder or RuleAction.Delete or RuleAction.Forward or RuleAction.Execute or RuleAction.Autoresponse))
+        if (rule.GetActionSteps().Any(a => a.Action is RuleAction.MoveToFolder or RuleAction.Delete or RuleAction.Forward or RuleAction.Execute or RuleAction.Autoresponse or RuleAction.DownloadUrlDocument))
         {
             bool hasCondition =
                 (rule.UseFromCondition && !string.IsNullOrWhiteSpace(rule.FromContains)) ||
@@ -899,7 +936,7 @@ public partial class RulesManagerViewModel : ObservableObject
 
             if (!hasCondition)
             {
-                ConditionsError = "At least one condition is required for Move, Delete, Forward, Autoresponse and Execute actions.";
+                ConditionsError = "At least one condition is required for Move, Delete, Forward, Autoresponse, Execute and Download URL document actions.";
                 valid = false;
             }
         }

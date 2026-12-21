@@ -223,6 +223,10 @@ public class MailServiceRouter : IMailService, IConnectionProbe
     public Task MoveMessagesAsync(Guid accountId, string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default)
         => For(accountId).MoveMessagesAsync(accountId, folderName, messageIds, destinationFolder, ct);
 
+    public Task<IReadOnlyDictionary<string, string>> MoveMessagesWithMappingAsync(Guid accountId,
+        string folderName, IList<string> messageIds, string destinationFolder, CancellationToken ct = default)
+        => For(accountId).MoveMessagesWithMappingAsync(accountId, folderName, messageIds, destinationFolder, ct);
+
     public Task CreateFolderAsync(Guid accountId, string? parentFolderName, string name, CancellationToken ct = default)
         => For(accountId).CreateFolderAsync(accountId, parentFolderName, name, ct);
 

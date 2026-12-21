@@ -278,6 +278,13 @@
                             <RadioButton Tag="#6B46C1" AutomationProperties.Name="Violet"  Command="{Binding DataContext.ChangeColorCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="#6B46C1"/>
                             <RadioButton Tag="#D53F8C" AutomationProperties.Name="Pink"    Command="{Binding DataContext.ChangeColorCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="#D53F8C"/>
                         </WrapPanel>
+                        <CheckBox Content="Color entire message row"
+                                  IsChecked="{Binding SelectedFlag.ColorEntireRow, Mode=OneWay}"
+                                  Command="{Binding SetColorEntireRowCommand}"
+                                  CommandParameter="{Binding IsChecked, RelativeSource={RelativeSource Self}}"
+                                  Margin="0,14,0,4"
+                                  ToolTip="Use a soft tint across the message row; selection remains blue."
+                                  AutomationProperties.Name="Color entire message row"/>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

@@ -318,6 +318,22 @@ public class XamlParseTests : WpfTestBase
     }
 
     [WpfFact]
+    public void ProofreadingWindows_XamlParsesWithoutException()
+    {
+        EnsureApplication();
+        var language = new ProofreadingLanguageWindow();
+        var provider = new ProofreadingProviderWindow(ProofreadingProviderKind.Online);
+        var result = new GrammarCheckWindow("A test sentence",
+            [new GrammarIssue(2, 4, "Check wording", "TEST", ["better"], "Style", "style")]);
+        Assert.NotNull(language);
+        Assert.NotNull(provider);
+        Assert.NotNull(result);
+        result.Close();
+        provider.Close();
+        language.Close();
+    }
+
+    [WpfFact]
     public void InsertLinkDialog_XamlParsesWithoutException()
     {
         EnsureApplication();
