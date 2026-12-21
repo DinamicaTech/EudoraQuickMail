@@ -1340,6 +1340,12 @@
         </Setter>
     </Style>
 
+    <Style TargetType="FlowDocumentScrollViewer">
+        <Setter Property="Background" Value="{DynamicResource Theme.WindowBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Theme.TextPrimary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Theme.InputBorder}"/>
+    </Style>
+
     <Style TargetType="DataGrid">
         <Setter Property="Background" Value="{DynamicResource Theme.SurfaceBackground}"/>
         <Setter Property="Foreground" Value="{DynamicResource Theme.TextPrimary}"/>

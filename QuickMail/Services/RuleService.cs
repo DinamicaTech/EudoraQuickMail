@@ -627,7 +627,7 @@ public partial class RuleService : IRuleService
                 }
                 throw new InvalidOperationException(
                     $"Message: '{Safe(message.Subject)}' | From: {Safe(message.From)} | " +
-                    $"Date: {message.Date.ToLocalTime():dd/MM/yyyy HH:mm} | " +
+                    $"Date: {message.Date:dd/MM/yyyy HH:mm zzz} | " +
                     $"Folder: {Safe(message.FolderName)} | ID: {Safe(message.MessageId)}. {ex.Message}", ex);
             }
         }
